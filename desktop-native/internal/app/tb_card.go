@@ -12,51 +12,42 @@ import (
 
 // The board's drawing: the columns side by side, and a card for each chat.
 
-// tbBoard lays the four columns out across the page: the row shares its
-// width between them, so all four stay on screen whatever the panel beside
-// them takes (a column is never wider than its share, and nothing scrolls
-// sideways). Where the page cannot hold four columns at tbColMinW the board
-// stacks them instead, one section above the other (tbLayout).
-func (a *App) tbBoard(c *ui.Context, p *theme.Palette, pageW float32, lay tbLayout, cols tbCols, now time.Time) {
+const (
+	// tbRailNameH is the height a folded column's name is given: the name is
+	// drawn turned a quarter about the middle of that box, and Rotate leaves
+	// the space layout reserves alone, so the slot is tall enough for the
+	// longest of the four names at textXs.
+	tbRailNameH = 130
+)
+
+// tbRailFadeKey is the rail's own arrow fade, apart from the row's others.
+type tbRailFadeKey struct{}
+
+// tbBoard lays the four columns out across the page, all four of them: the
+// ones the plan opens share the row between them, the rest are rails at the
+// plan's width. Nothing is pushed off the page and nothing scrolls sideways.
+func (a *App) tbBoard(c *ui.Context, p *theme.Palette, plan tbFoldPlan, cols tbCols, now time.Time) {
 	defs := a.tbColDefs(&cols)
-	if lay == tbLayoutStack {
-		// A stacked section is one column of the board, no wider than a
-		// card should be read across, centred in what the page has.
-		w := min(pageW-2*tbPadX, float32(tbStackMaxW))
-		ui.Scroll(c.Key("tb-stack")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			ui.Column(c.Key("tb-stack-in")).FillWidth().AlignItems(ui.Center).Padding(2, tbPadX, 14, tbPadX).Children(func() {
-				ui.Column(c.Key("tb-stack-secs")).Width(w).Shrink(0).Gap(14).Children(func() {
-					for i := range defs {
-						a.tbColumn(c, p, &defs[i], cols.manual, false, now) // false: one section of the stack
-					}
-				})
-			})
-		})
-		return
-	}
 	ui.Row(c.Key("tb-cols")).Grow(1).MinHeight(0).FillWidth().Gap(tbColGap).Padding(2, tbPadX, 14, tbPadX).
 		AlignItems(ui.Stretch).Children(func() {
 		for i := range defs {
-			a.tbColumn(c, p, &defs[i], cols.manual, true, now)
+			if plan.open[defs[i].key] {
+				a.tbColumn(c, p, &defs[i], cols.manual, now)
+			} else {
+				a.tbRail(c, p, &defs[i], plan.stripW, plan.k == 0, now)
+			}
 		}
 	})
 }
 
-// tbColumn is one column: its title, count and what the column does, then
-// its cards in their own scroll, and the whole column as a drop target.
-// share: the column takes an equal share of the row (the board beside its
-// panel); otherwise it is a full-width section of the stacked page, where
-// the page's own scroll already carries it.
-func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[string]bool, share bool, now time.Time) {
-	el := ui.Column(c.Key("tb-col:"+col.key)).MinHeight(0).Radius(10).Padding(0, 6, 6, 6)
-	if share {
-		// MinWidth(0): a column gives way to its share of the row rather
-		// than holding its content's width and pushing the next column off
-		// the page; the cards ellipsize instead.
-		el.Grow(1).Shrink(1).MinWidth(0)
-	} else {
-		el.FillWidth().Shrink(0)
-	}
+// tbColumn is an open column: its title, count and what the column does,
+// then its cards in their own scroll, and the whole column as a drop
+// target. It takes its share of the row (Grow: a basis of none, so the open
+// columns are as wide as each other whatever they hold) and never goes
+// under tbColMinW — the plan opens a column only where it fits at that.
+func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[string]bool, now time.Time) {
+	el := ui.Column(c.Key("tb-col:"+col.key)).Label(col.title).MinHeight(0).Radius(10).Padding(0, 6, 6, 6).
+		Grow(1).Shrink(1).MinWidth(tbColMinW)
 	bg := p.Foreground.Alpha(0.028)
 	if p.Dark {
 		bg = p.Foreground.Alpha(0.035)
@@ -69,7 +60,7 @@ func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[s
 	}
 	el.Children(func() {
 		a.tbColumnHead(c, p, col)
-		body := func() {
+		ui.Scroll(c.Key("tb-cards-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			if len(rows) == 0 {
 				ui.Text(c, col.empty).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground.Alpha(.6)).
 					TextAlign(ui.Start).Padding(2, 6).MaxLines(2)
@@ -88,13 +79,104 @@ func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[s
 						FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground.Alpha(.6)).Padding(2, 6)
 				}
 			})
-		}
-		if share {
-			ui.Scroll(c.Key("tb-cards-scroll")).Grow(1).MinHeight(0).FillWidth().Children(body)
-			return
-		}
-		body()
+		})
 	})
+}
+
+// tbRail is a folded column: the whole column in a strip. Its name is read
+// down the rail, its count and the mark that says the column fills by
+// itself are at the top, and an arrow says it opens — the whole strip is
+// the button and the drop target, so a chat can be dropped on a folded
+// column as on an open one.
+//
+// grow: the board has no open column at all (k == 0), so nothing else in
+// the row can take the page's spare width: the rails share it between them
+// rather than leave a hole at the page's edge.
+func (a *App) tbRail(c *ui.Context, p *theme.Palette, col *tbCol, w float32, grow bool, now time.Time) {
+	b := ui.ButtonBase(c.Key("tb-rail:"+col.key)).Width(w).MinHeight(0).Shrink(0).Label(tbRailLabel(col.title)).
+		Column().AlignItems(ui.Center).Padding(1.5, 0, 8, 0).Tooltip(a.tbRailTip(col))
+	if grow {
+		b.Grow(1).Shrink(1)
+	}
+	bg := p.Foreground.Alpha(0.028)
+	if p.Dark {
+		bg = p.Foreground.Alpha(0.035)
+	}
+	a.tbDropOn(b, p, col.drop, &bg)
+	b.Background(bg).Transition(colorFade(120 * time.Millisecond))
+	hov := b.Hovered()
+	b.Children(func() {
+		switch {
+		case col.spin && len(col.rows) > 0:
+			p3ClockSpinner(c).FontSize(textXs).LineHeight(lhXs).Margin(0, 0, 5, 0)
+		case col.dot && len(col.rows) > 0:
+			ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(hdsOrange500).Margin(0, 0, 5, 0)
+		}
+		ui.Text(c, tbCount(len(col.rows))).Shrink(0).FontSize(textXs).LineHeight(lhXs).FontFeatures("tnum").
+			TextColor(p.MutedForeground).NoWrap()
+		ui.Box(c).Grow(1)
+		a.tbRailName(c, p, col, w)
+		ui.Box(c).Grow(1)
+		o := float32(0)
+		if hov {
+			o = 1
+		}
+		ic := ui.Icon(c, sbIChevronRight).Size(12, 12).Shrink(0).TextColor(p.MutedForeground)
+		if o = ic.AnimateWith(tbRailFadeKey{}, o, 150*time.Millisecond, twEaseOut); o < 1 {
+			ic.Opacity(o)
+		}
+	})
+	if b.Clicked() {
+		a.tbRailPick(col.key)
+	}
+}
+
+// tbRailName is a folded column's name, read down the rail: the name turned
+// a quarter anticlockwise, so a long name stays inside a 44 wide strip. The
+// box keeps the rail's width and a fixed height, the name being drawn
+// around that box's middle rather than in its own measure (Rotate leaves
+// the space layout reserves untouched).
+func (a *App) tbRailName(c *ui.Context, p *theme.Palette, col *tbCol, w float32) {
+	ui.Box(c.Key("tb-rail-name:" + col.key)).Width(w).Height(tbRailNameH).Shrink(0).
+		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		ui.Text(c, col.title).FontSize(textXs).LineHeight(lhXs).FontWeight(600).
+			TextColor(p.Foreground.Alpha(.85)).NoWrap().Rotate(-90).TransformOrigin(.5, .5)
+	})
+}
+
+// tbRailLabel is a folded column's name to a screen reader: what the strip
+// does, not what it says.
+func tbRailLabel(title string) string {
+	return i18n.T("threads.board.fold.expand", "Expand {{title}}", "title", title)
+}
+
+// tbRailTip is a folded column's tooltip: the column, its count, and what a
+// click does. Where the board has no open column at all the click closes the
+// panel too — that is the room the column opens into.
+func (a *App) tbRailTip(col *tbCol) string {
+	key, en := "threads.board.fold.stripTip", "{{title}} · {{count}} — click to expand"
+	if a.tb.plan.k == 0 {
+		key, en = "threads.board.fold.stripTipNoRoom", "{{title}} · {{count}} — click to expand (closes the chat)"
+	}
+	return i18n.T(key, en, "title", col.title, "count", len(col.rows))
+}
+
+// tbRailPick opens the column a rail stands for: it is the column the
+// person asked for most recently, so it is the one that opens where the page
+// has room for one. Where the page has room for none the panel goes too:
+// the column opens into the room the panel leaves.
+func (a *App) tbRailPick(key string) {
+	if a.tb.plan.k == 0 && a.tb.sel != "" {
+		a.tbClosePane()
+	}
+	open := make([]string, 0, len(a.tb.open)+1)
+	open = append(open, key)
+	for _, k := range a.tb.open {
+		if k != key {
+			open = append(open, k)
+		}
+	}
+	a.tb.open = open
 }
 
 // tbColumnHead is a column's title row: what the column does (a spinner
@@ -231,10 +313,10 @@ func (a *App) tbCard(c *ui.Context, p *theme.Palette, t *api.Thread, col string,
 //
 // It is not started while the card is being dragged (the pointer is carrying
 // it), while the panel's divider is being dragged (every card would fly with
-// it), or on the frame the layout mode changed (four columns becoming a
-// stack would fly the whole board across the page).
+// it), or on the frame the columns themselves changed (a column folding is
+// every card in the row moving at once).
 func (a *App) tbCardMove(b ui.Element, id string) bool {
-	if b.Dragging() || a.tb.pane.resizing || a.tb.layout != a.tb.layoutPrev {
+	if b.Dragging() || a.tb.pane.resizing || a.tb.foldKey != a.tb.foldKeyPrev {
 		return false
 	}
 	b.Transition(ui.ElementTransition{Duration: bdMoveDur, Ease: bdEaseInOut, Position: true, Match: tbCardMatch{id},

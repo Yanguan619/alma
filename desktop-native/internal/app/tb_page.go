@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -37,20 +38,19 @@ const (
 )
 
 const (
-	// tbColMinW is the narrowest a column is drawn: a card's own readable
-	// narrowest (150) plus the column's own inset (tbColPadX, both sides).
-	// It is a floor, not a wish: where four columns at this width do not fit
-	// the page they are not squeezed — the page switches mode (tbLayout).
-	tbColMinW   = 150 + 2*tbColPadX // 162
-	tbColGap    = 10
-	tbPadX      = 14
-	tbCardGap   = 6
-	tbHeadH     = 39  // the page's strip, as bdHeader's
-	tbColHeadH  = 34  // a column's title row
-	tbStackMaxW = 560 // a stacked section's widest; it is centred past this
-	tbMaxDone   = 40  // cards in Done before the rest is one line
-	tbBusyHold  = 400 * time.Millisecond
-	tbFlash     = 300 * time.Millisecond // a dropped card's own light, when the drop kept it elsewhere
+	// tbColMinW is the narrowest an open column is drawn: a card's own
+	// readable narrowest (150) plus the column's own inset (tbColPadX, both
+	// sides). It is a floor, not a wish: a column that cannot stand at it on
+	// the page folds to a rail (tbPlan) rather than be squeezed.
+	tbColMinW  = 150 + 2*tbColPadX // 162
+	tbColGap   = 10
+	tbPadX     = 14
+	tbCardGap  = 6
+	tbHeadH    = 39 // the page's strip, as bdHeader's
+	tbColHeadH = 34 // a column's title row
+	tbMaxDone  = 40 // cards in Done before the rest is one line
+	tbBusyHold = 400 * time.Millisecond
+	tbFlash    = 300 * time.Millisecond // a dropped card's own light, when the drop kept it elsewhere
 
 	// tbSwitchRowH is the room the sidebar gives the switch's row, under
 	// the Alma/Herdr toggle: the row the computer pill used to end before
@@ -62,8 +62,8 @@ const (
 // loses to the column it sits in (tbColumn's Padding(0, 6, 6, 6)).
 const tbColPadX = 6
 
-// tbColsMinW is the width the four columns ask for: four at their readable
-// narrowest, the gaps between them and the page's own padding.
+// tbColsMinW is the width four open columns ask for: four at their
+// readable narrowest, the gaps between them and the page's own padding.
 const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX // 706
 
 // The panel's width, as the Team page's private pane keeps its own.
@@ -73,47 +73,117 @@ const (
 	tbPaneMinW     = 260
 )
 
-// tbColsBesideW is the page width from which the panel stands beside the
-// four columns: the columns' own room plus the panel's narrowest. Below it
-// the panel replaces the columns instead of squeezing them under their
-// readable width.
-const tbColsBesideW = tbColsMinW + tbPaneMinW // 918
-
-// tbLayout is how the board fills the page it has (pageW: the main area,
-// the sidebar already off it). It is the one place that decides, so the page
-// and the tests read the same rule:
-//
-//	board    four columns across the page, no panel
-//	beside   four columns sharing what the panel leaves, each at least tbColMinW
-//	replace  the panel takes the page; the columns are not drawn at all
-//	stack    no panel and no room for four columns: one full-width section each
-//
-// A card on screen is therefore always either at least tbColMinW-tbColPadX
-// wide (150), or in a stacked section of at most tbStackMaxW: there is no
-// width in between, and nothing scrolls sideways.
-type tbLayout int
-
+// The board's four columns are always all there, side by side: a column the
+// page cannot hold at tbColMinW folds to a rail the width of tbFoldW, and
+// the board keeps its four columns on the page whatever width it has. A
+// rail is the whole column in a strip — its name read down it, its count,
+// and the mark that says the column fills by itself — so nothing is ever
+// off the page and nothing scrolls sideways.
 const (
-	tbLayoutBoard tbLayout = iota
-	tbLayoutBeside
-	tbLayoutReplace
-	tbLayoutStack
+	tbNumCols = 4
+
+	// A folded column's width, and its floor where even four rails are
+	// tight.
+	tbFoldW    = 44
+	tbFoldMinW = 28
+	// The widths the plan turns on: four rails with the gaps and the page's
+	// padding (234), the same at their floor (170), and one column open with
+	// three rails beside it (352).
+	tbFoldAllW   = tbNumCols*tbFoldW + 3*tbColGap + 2*tbPadX
+	tbFoldFloorW = tbNumCols*tbFoldMinW + 3*tbColGap + 2*tbPadX
+	tbFoldOneW   = tbColMinW + 3*tbFoldW + 3*tbColGap + 2*tbPadX
+
+	// tbBoardMinW is the width the board keeps for its columns when the
+	// sidebar is asked for room: four rails at their floor plus the panel's
+	// own narrowest (sidebar_narrow.go).
+	tbBoardMinW = 430
 )
 
-// tbLayout is the board's mode for a page pageW wide, with or without a chat
-// open in the panel (a.tb.sel).
-func (a *App) tbLayout(pageW float32) tbLayout {
-	if a.tb.sel != "" {
-		if pageW >= tbColsBesideW {
-			return tbLayoutBeside
-		}
-		return tbLayoutReplace
-	}
-	if pageW >= tbColsMinW {
-		return tbLayoutBoard
-	}
-	return tbLayoutStack
+// tbColsW is the width the four columns take with k of them open and the
+// rest rails stripW wide: the columns, the gaps between them and the page's
+// own padding on both sides.
+func tbColsW(k int, stripW float32) float32 {
+	return float32(k*tbColMinW) + float32(tbNumCols-k)*stripW + 3*tbColGap + 2*tbPadX
 }
+
+// tbFoldPlan is how the board's four columns fit the width the page leaves
+// them (avail: the page less the panel open beside it). It is a function of
+// that width and of the columns the person asked for, and of nothing else,
+// so the page and the tests read the same rule.
+type tbFoldPlan struct {
+	avail  float32
+	k      int             // how many columns are open
+	stripW float32         // a rail's width
+	open   map[string]bool // the columns that are open
+	colsW  float32         // the width the four take of avail
+	key    string          // the open set, in the row's order
+}
+
+// tbPlan is the board's plan for avail DIPs: as many columns open as fit at
+// tbColMinW with the rest rails at tbFoldW, and where even four rails at
+// tbFoldW do not fit the rails narrow towards tbFoldMinW rather than a
+// column be dropped or the page scroll. k is the most columns that fit:
+// tbColsW(k+1, tbFoldW) > avail for every k < tbNumCols.
+func tbPlan(avail float32, ask []string) tbFoldPlan {
+	k := 0
+	for i := 1; i <= tbNumCols; i++ {
+		if tbColsW(i, tbFoldW) <= avail {
+			k = i
+		}
+	}
+	stripW := float32(tbFoldW)
+	if k < tbNumCols {
+		rest := avail - float32(k*tbColMinW) - 3*tbColGap - 2*tbPadX
+		stripW = min(float32(tbFoldW), max(float32(tbFoldMinW), floorf(rest/float32(tbNumCols-k))))
+	}
+	open := tbPlanOpen(ask, k)
+	return tbFoldPlan{avail: avail, k: k, stripW: stripW, open: open,
+		colsW: tbColsW(k, stripW), key: tbPlanKey(open)}
+}
+
+// tbOpenOrder is the order the board opens columns in by itself, where the
+// person has not asked for one: what waits on them first, then what runs,
+// then their own list, then what is finished. Folding goes the other way —
+// done first, and the column that answers itself last.
+var tbOpenOrder = [tbNumCols]string{tbColNeeds, tbColProg, tbColTodo, tbColDone}
+
+// tbPlanKey is the open set as one string, in the row's own order: two
+// plans with the same key draw the same columns.
+func tbPlanKey(open map[string]bool) string {
+	out := make([]string, 0, len(open))
+	for _, key := range []string{tbColTodo, tbColProg, tbColNeeds, tbColDone} {
+		if open[key] {
+			out = append(out, key)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// tbPlanOpen is the columns open in a plan: the ones the person asked for
+// first (a.tb.open, most recent first) and the rest by tbOpenOrder, as many
+// as the width holds.
+func tbPlanOpen(ask []string, k int) map[string]bool {
+	open := make(map[string]bool, k)
+	for _, key := range ask {
+		if len(open) >= k {
+			break
+		}
+		if tbColIndex(key) >= 0 {
+			open[key] = true
+		}
+	}
+	for _, key := range tbOpenOrder {
+		if len(open) >= k {
+			break
+		}
+		open[key] = true
+	}
+	return open
+}
+
+// floorf is a width to whole DIPs: a rail half a pixel wider than its share
+// would push the column beside it off the page.
+func floorf(x float32) float32 { return float32(math.Floor(float64(x))) }
 
 // tbState is the board's own state: the header's search, the card whose
 // conversation is open in the panel and where it was when it opened, and
@@ -130,12 +200,20 @@ type tbState struct {
 	readFor             string // the chat the panel last marked read
 
 	// pageW is the page's width as last laid out: the first frame of a page
-	// has no bounds yet, and the mode must not flip for it.
-	pageW float32
-	// layout is this frame's mode, layoutPrev the frame before's: the cards
-	// move between columns with an animation, but not on the frame the mode
-	// itself changed (that would fly the whole board).
-	layout, layoutPrev tbLayout
+	// has no bounds yet, and the plan must not flip for it. paneW is the
+	// width the panel takes of it this frame, and plan how the four columns
+	// fit what is left (tbPlan).
+	pageW, paneW float32
+	plan         tbFoldPlan
+	// foldKey is this frame's open set, foldKeyPrev the frame before's: the
+	// cards move between columns with an animation, but not on the frame the
+	// columns themselves changed (that would fly the whole board).
+	foldKey, foldKeyPrev string
+	// open is the columns the person asked for, most recent first: a rail
+	// they clicked. It is the board's own, not the list's: it lives as long
+	// as the window does and is written nowhere, and widening the page and
+	// narrowing it again puts the same columns back.
+	open []string
 
 	// cols is the columns as last read (tbColumns): they are read again when
 	// something they are read from changed, not every frame.
@@ -212,8 +290,6 @@ func (a *App) tbPage(c *ui.Context, p *theme.Palette) {
 			pageW = a.tb.pageW // the first frame: the page has no bounds yet
 		}
 		a.tb.pageW = pageW
-		lay := a.tbLayout(pageW)
-		a.tb.layoutPrev, a.tb.layout = a.tb.layout, lay
 		a.tbHeader(c, p, cols.archived, pageW)
 		switch {
 		case !a.threadsReady:
@@ -223,24 +299,31 @@ func (a *App) tbPage(c *ui.Context, p *theme.Palette) {
 		case len(a.sbVisible()) == 0:
 			a.tbEmpty(c, p)
 		default:
-			a.tbBody(c, p, pageW, lay, cols, now)
+			a.tbBody(c, p, pageW, cols, now)
 		}
 	})
 }
 
-// tbBody is the page under its header: the columns, and the open chat's
-// panel beside them — or the panel alone, where there is no room for both.
-func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, lay tbLayout, cols tbCols, now time.Time) {
-	if lay == tbLayoutReplace {
-		a.tbPaneFull(c, p, a.tb.sel) // the panel takes the page
-		return
+// tbBody is the page under its header: the four columns, and the open
+// chat's panel beside them. The panel never takes the page — the columns
+// fold to their rails instead — so the columns and the panel are always
+// both there, and the plan says how wide each is.
+func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols, now time.Time) {
+	paneW := float32(0)
+	if a.tb.sel != "" {
+		paneW = a.tbPaneW(pageW)
 	}
+	a.tb.paneW = paneW
+	plan := tbPlan(pageW-paneW, a.tb.open)
+	a.tb.plan = plan
+	a.tb.foldKeyPrev, a.tb.foldKey = a.tb.foldKey, plan.key
 	ui.Row(c.Key("tb-body")).Grow(1).MinHeight(0).FillWidth().AlignItems(ui.Stretch).Children(func() {
-		// The columns take whatever the panel leaves: the row shares it
-		// out (tbBoard), so they never need the width worked out here.
+		// The columns take whatever the panel leaves: the row shares it out
+		// between the four (tbBoard), so they never need the width worked
+		// out here.
 		wrap := ui.Column(c.Key("tb-cols-wrap")).Grow(1).MinWidth(0).MinHeight(0)
 		wrap.Children(func() {
-			a.tbBoard(c, p, pageW, lay, cols, now)
+			a.tbBoard(c, p, plan, cols, now)
 		})
 		// A click on the board's own ground closes the panel: the cards and
 		// the columns' own controls are inside this, and take their own.
@@ -254,18 +337,10 @@ func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, lay tbLayou
 }
 
 // tbHeader is the board's strip: its name, the search over the chats and
-// how many are archived (off the board). Where the panel took the page the
-// strip offers the way back to the columns; where four columns do not fit
-// at all, the archived count would be a number with nothing behind it.
+// how many are archived (off the board). The count is only drawn where the
+// strip has the room for it: four columns at their full width.
 func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, pageW float32) {
 	ui.Row(c.Key("tb-head")).Height(tbHeadH).Shrink(0).AlignItems(ui.Center).Gap(6.5).PaddingStart(16).PaddingEnd(18).Children(func() {
-		if a.tb.sel != "" && pageW < tbColsBesideW {
-			// The panel took the page: the way back to the columns.
-			if g4Btn(c.Key("tb-head-back"), p, g4B{v: g4Ghost, sm: true, icon: cviArrowLeft,
-				label: i18n.T("threads.board.pane.back", "Board")}).Clicked() {
-				a.tbClosePane()
-			}
-		}
 		ui.Text(c, i18n.T("threads.board.title", "Session board")).FontSize(13).LineHeight(16.25 / 13).FontWeight(500).
 			TextColor(p.Foreground).NoWrap()
 		ui.Spacer(c).Grow(1)

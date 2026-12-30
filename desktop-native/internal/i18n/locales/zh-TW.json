@@ -7333,6 +7333,11 @@
             "more": "還有 {{count}} 個 · 開啟列表",
             "archived": "已封存 {{count}}",
             "archivedTip": "已封存的工作階段在側邊欄的「已封存」裡",
+            "fold": {
+                "expand": "展開「{{title}}」",
+                "stripTip": "「{{title}}」· {{count}} — 點擊展開",
+                "stripTipNoRoom": "「{{title}}」· {{count}} — 點擊展開（會關閉聊天面板）"
+            },
             "colTip": {
                 "todo": "把工作階段拖到這裡做計畫；正在跑的會留在進行中",
                 "progress": "正在執行的工作階段會自動收進來；你也可以拖來放",
@@ -7366,7 +7371,6 @@
             "pane": {
                 "openFull": "開啟完整對話",
                 "close": "關閉",
-                "back": "看板",
                 "running": "正在執行",
                 "failed": "回覆失敗"
             }

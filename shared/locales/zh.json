@@ -7395,6 +7395,11 @@
             "more": "还有 {{count}} 个 · 打开列表",
             "archived": "已归档 {{count}}",
             "archivedTip": "已归档的会话在侧边栏的「已归档」里",
+            "fold": {
+                "expand": "展开「{{title}}」",
+                "stripTip": "「{{title}}」· {{count}} — 点击展开",
+                "stripTipNoRoom": "「{{title}}」· {{count}} — 点击展开（会关闭聊天面板）"
+            },
             "colTip": {
                 "todo": "把会话拖到这里做计划；正在跑的会话会留在进行中",
                 "progress": "正在运行的会话会自动收进来；你也可以拖来放",
@@ -7428,7 +7433,6 @@
             "pane": {
                 "openFull": "打开完整会话",
                 "close": "关闭",
-                "back": "看板",
                 "running": "正在运行",
                 "failed": "回复失败"
             }

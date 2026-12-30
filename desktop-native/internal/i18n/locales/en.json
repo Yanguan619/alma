@@ -7419,6 +7419,11 @@
             "more": "{{count}} more · open the list",
             "archived": "{{count}} archived",
             "archivedTip": "Archived chats are in the sidebar's Archived section",
+            "fold": {
+                "expand": "Expand {{title}}",
+                "stripTip": "{{title}} · {{count}} — click to expand",
+                "stripTipNoRoom": "{{title}} · {{count}} — click to expand (closes the chat)"
+            },
             "colTip": {
                 "todo": "Drop a chat here to plan it; a chat that runs stays in progress",
                 "progress": "Chats that are running come here by themselves; you can drop one here too",
@@ -7452,7 +7457,6 @@
             "pane": {
                 "openFull": "Open the full chat",
                 "close": "Close",
-                "back": "Board",
                 "running": "Running",
                 "failed": "The reply failed"
             }

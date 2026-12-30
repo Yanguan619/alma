@@ -46,15 +46,22 @@ func (a *App) tbPaneWidth() float32 {
 }
 
 // tbPaneW is the panel's width in this page: the saved one, kept between
-// its own narrowest and what leaves the four columns room to stand at their
-// readable narrowest (tbColsMinW).
+// its own narrowest and what leaves the columns room for one open column
+// with a rail beside it (tbFoldOneW) — and never so wide that the columns
+// lose their four rails (tbFoldFloorW), which the panel gives way to rather
+// than push them off the page: the panel takes the page only when the page
+// is too narrow for the panel and the rails together.
 func (a *App) tbPaneW(pageW float32) float32 {
 	pn := &a.tb.pane
-	maxW := max(tbPaneMinW, pageW-tbColsMinW)
-	w := min(maxW, max(tbPaneMinW, a.tbPaneWidth()))
+	paneMax := max(tbPaneMinW, pageW-tbFoldOneW)
+	saved := a.tbPaneWidth()
 	if pn.resizing {
-		w = min(maxW, max(tbPaneMinW, pn.dragFrom-pn.dragAcc))
-		pn.width = w
+		saved = pn.dragFrom - pn.dragAcc
+	}
+	w := min(paneMax, max(tbPaneMinW, saved))
+	w = min(w, max(0, pageW-tbFoldFloorW)) // the columns' four rails come first
+	if pn.resizing {
+		pn.width = w // the width the divider actually drew, written out on release
 	}
 	return w
 }
@@ -72,7 +79,7 @@ func (a *App) tbPaneView(c *ui.Context, p *theme.Palette, pageW float32) {
 		a.tb.readFor = id
 		a.rsRead(id) // opened is read, on every device
 	}
-	ui.Row(c.Key("tb-pane-" + id)).Width(w).MinWidth(tbPaneMinW).Shrink(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c.Key("tb-pane-" + id)).Width(w).MinWidth(min(tbPaneMinW, w)).Shrink(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		line := ui.Box(c.Key("tb-pane-div")).Width(0.8125).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 			a.tbPaneHeader(c, p, id)
@@ -100,26 +107,6 @@ func (a *App) tbPaneView(c *ui.Context, p *theme.Palette, pageW float32) {
 		default:
 			line.Background(p.Border).Transition(colorFade(hoverDuration))
 		}
-	})
-}
-
-// tbPaneFull is the panel in a narrow window: it takes the page, and the
-// strip above carries the way back to the columns.
-func (a *App) tbPaneFull(c *ui.Context, p *theme.Palette, id string) {
-	pn := &a.tb.pane
-	if pn.thread != id {
-		pn.thread = id
-		pn.pc = cvSplitPane{}
-	}
-	if a.tb.readFor != id {
-		a.tb.readFor = id
-		a.rsRead(id)
-	}
-	ui.Column(c.Key("tb-pane-full")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		a.tbPaneHeader(c, p, id)
-		ui.Column(c.Key("tb-pane-body")).Grow(1).MinHeight(0).Children(func() {
-			a.tbPaneChat(c, p, id)
-		})
 	})
 }
 
