@@ -169,12 +169,12 @@ func TestTbPaneBlankClickCloses(t *testing.T) {
 	a, tt := tbPaneApp(t)
 	a.tbPick("c1", tbColTodo, false)
 	tbFrames(tt)
-	// The column head's own line, past its text: the board's ground.
-	head := tbFindBoard(tt, i18n.T("sidebar.gtd.done", "Done"))
+	// The to-do column's own ground, under its cards: the board's ground.
+	head := tbFindBoard(tt, i18n.T("sidebar.gtd.todo", "To Do"))
 	if head.W == 0 {
-		t.Skip("the done column is not on screen beside the panel")
+		t.Skip("the to-do column is not on screen beside the panel")
 	}
-	tt.ClickAt(head.X+head.W+40, head.Y+head.H/2)
+	tt.ClickAt(head.X+head.W/2, head.Y+400)
 	tbFrames(tt)
 	if a.tb.sel != "" {
 		t.Fatalf("a click on the board's ground left the panel open on %q", a.tb.sel)
