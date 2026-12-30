@@ -7452,7 +7452,7 @@
             "pane": {
                 "openFull": "Open the full chat",
                 "close": "Close",
-                "back": "‹ Board",
+                "back": "Board",
                 "running": "Running",
                 "failed": "The reply failed",
                 "subagents": "{{count}} subagents"

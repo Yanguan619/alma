@@ -162,7 +162,7 @@ func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, narrow boo
 		if a.tb.sel != "" && narrow {
 			// The panel took the page: the way back to the columns.
 			if g4Btn(c.Key("tb-head-back"), p, g4B{v: g4Ghost, sm: true, icon: cviArrowLeft,
-				label: i18n.T("threads.board.pane.back", "‹ Board")}).Clicked() {
+				label: i18n.T("threads.board.pane.back", "Board")}).Clicked() {
 				a.tbClosePane()
 			}
 		}
