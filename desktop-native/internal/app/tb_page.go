@@ -501,6 +501,21 @@ func (a *App) tbSwitchRow(c *ui.Context, p *theme.Palette) {
 	})
 }
 
+// The board is a page of the window (tbRoute), so it is also offered as a
+// command: the sidebar's switch row is the button, the palette the way in
+// from anywhere — a collapsed or hidden sidebar, the herdr side, or a
+// keybinding-only person. One name for both, from threads.board.open.
+func init() {
+	palHooks["action:open-board"] = func(a *App) {
+		if a.cvRoute() != tbRoute {
+			a.navigate(tbRoute)
+		}
+	}
+	paletteActions = append(paletteActions,
+		paletteActionItem{id: "action:open-board", labelKey: "threads.board.open", label: "Open the session board",
+			keywords: []string{"board", "session board", "kanban", "columns", "to do", "triage", "会话看板", "看板", "待办"}, icon: bdIKanban})
+}
+
 // tbToggle is the switch between the chat list and the session board, at
 // the end of the sidebar's switch row (tbSwitchRow): the board's columns
 // while the list shows, the list's lines while the board does.

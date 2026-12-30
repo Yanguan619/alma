@@ -427,19 +427,88 @@ func TestTbToggle(t *testing.T) {
 	}
 }
 
-// The switch is the Simple sidebar's own: the other modes have no row for it.
-func TestTbToggleOnlyInSimple(t *testing.T) {
+// The switch sits on the computer row every Alma sidebar mode draws: Simple,
+// Projects, GTD and Smart. A mode without it is a mode where the board
+// cannot be found (Discord: it was the Simple sidebar's alone, so it was
+// missing in Projects, and the board looked unreachable).
+func TestTbToggleInEverySidebarMode(t *testing.T) {
+	open := i18n.T("threads.board.open", "Open the session board")
+	for _, mode := range []string{"simple", "project", "gtd", "smart"} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt := tbApp(t, 2)
+			a.sidebarMode = mode
+			a.sbTouch()
+			tbFrames(tt)
+			r, ok := tt.Find(open)
+			if !ok {
+				t.Fatalf("no board switch in the %s sidebar; texts: %q", mode, tt.Texts())
+			}
+			// On the row's end, on the sidebar's own right edge: not on top
+			// of the computer picker.
+			if r.X < a.sb.width/2 {
+				t.Fatalf("the %s sidebar's switch is at x %v, not at the row's end (%v wide)", mode, r.X, a.sb.width)
+			}
+			if r.W > 28 || r.H > 28 || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("the %s sidebar's switch is %v×%v, want a 22pt ghost button", mode, r.W, r.H)
+			}
+			tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+			tbFrames(tt)
+			if a.cvRoute() != tbRoute {
+				t.Fatalf("the %s sidebar's switch went to %q, want %q", mode, a.cvRoute(), tbRoute)
+			}
+			// The board is open and the sidebar keeps its own list, so the
+			// way back is the same button, now showing the list.
+			back := i18n.T("threads.board.back", "Back to the chat list")
+			rb, ok := tt.Find(back)
+			if !ok {
+				t.Fatalf("the %s sidebar does not offer the way back; texts: %q", mode, tt.Texts())
+			}
+			tt.ClickAt(rb.X+rb.W/2, rb.Y+rb.H/2)
+			tbFrames(tt)
+			if a.cvRoute() != "" {
+				t.Fatalf("the %s sidebar's way back went to %q, want home", mode, a.cvRoute())
+			}
+		})
+	}
+}
+
+// The board is a page, so it is a command too: the way in from anywhere —
+// a hidden sidebar, the herdr side, or the palette alone.
+func TestTbPaletteAction(t *testing.T) {
 	a, tt := tbApp(t, 2)
-	a.sidebarMode = "gtd"
 	tbFrames(tt)
-	if _, ok := tt.Find(i18n.T("threads.board.open", "Open the session board")); ok {
-		t.Fatal("the board switch shows in the GTD sidebar")
+	it := paletteActionByID("action:open-board")
+	if it == nil {
+		t.Fatal("no action:open-board in the command palette")
 	}
-	a.sidebarMode = "project"
+	if it.labelKey != "threads.board.open" {
+		t.Fatalf("the palette action is labelled %q, want the sidebar button's own name", it.labelKey)
+	}
+	if got := i18n.T(it.labelKey, it.label); got == "" || got == it.labelKey {
+		t.Fatalf("the palette action's name is %q", got)
+	}
+	a.palRun(it.id, i18n.T(it.labelKey, it.label))
 	tbFrames(tt)
-	if _, ok := tt.Find(i18n.T("threads.board.open", "Open the session board")); ok {
-		t.Fatal("the board switch shows in the project sidebar")
+	if a.cvRoute() != tbRoute {
+		t.Fatalf("the palette action went to %q, want %q", a.cvRoute(), tbRoute)
 	}
+	// Run again from the board: it stays there instead of pushing a second
+	// board onto the history.
+	a.palRun(it.id, i18n.T(it.labelKey, it.label))
+	tbFrames(tt)
+	if a.cvRoute() != tbRoute {
+		t.Fatalf("running the action on the board went to %q", a.cvRoute())
+	}
+}
+
+// paletteActionByID is the palette's registered action with this id.
+func paletteActionByID(id string) *paletteActionItem {
+	for i := range paletteActions {
+		if paletteActions[i].id == id {
+			return &paletteActions[i]
+		}
+	}
+	return nil
 }
 
 // tbCardBox is the box of a chat's card on the board: the widest of the
