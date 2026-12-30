@@ -52,11 +52,10 @@ func (a *App) tbLeadsFor(rows []int) *tbLeads {
 	return lc
 }
 
-// tbColsKey is what the columns are read from that no single counter covers:
+// tbColsKey is what the columns are read from. Every field is O(1) to read:
 // the sidebar's own visible-list key, the statuses' revision, the settings
-// and the Lead links, the search, the chat the panel holds, and a digest of
-// each row's own facts (running, waiting, unread, failed) — the marks that
-// bump no counter at all.
+// and the Lead links, the search, the chat the panel holds, and the version
+// the marks carry (tbMarksChanged) — running, waiting, unread, failed.
 type tbColsKey struct {
 	vis      sbVisKey
 	gtdRev   int
@@ -66,7 +65,7 @@ type tbColsKey struct {
 	pinID    string
 	pinCol   string
 	pinMan   bool
-	marks    uint64
+	marks    int
 	n        int
 }
 
@@ -82,68 +81,36 @@ type tbColsCache struct {
 	hold     time.Time
 }
 
-// tbColsKeyNow is the key the columns are read under. Reading it is O(rows),
-// which the board pays anyway: it is the per-chat work (the Lead maps, the
-// sorting, the allocations) that the cache takes away.
-//
-// It also keeps the running hold honest: a chat seen running has its clock
-// stamped here, so a chat that runs for many frames still holds for
-// tbBusyHold after it stops rather than from the frame it was first seen.
-func (a *App) tbColsKeyNow(rows []int, now time.Time) tbColsKey {
-	k := tbColsKey{
+// tbColsKeyNow is the key the columns are read under: a struct of counters
+// and pointers, none of which walks the chats. The per-chat facts (running,
+// waiting, unread, failed) are in it as their writers' version
+// (tbMarksChanged), so a frame that changes nothing pays nothing.
+func (a *App) tbColsKeyNow(rows []int) tbColsKey {
+	return tbColsKey{
 		vis: a.sbVisKeyNow(), gtdRev: a.sb.gtdRev, settings: a.sb.settingsVer,
 		leadVer: a.leadHub().allVer, search: a.tb.search,
 		pinID: a.tb.pinnedID, pinCol: a.tb.pinnedCol, pinMan: a.tb.pinnedManual,
-		n: len(rows),
+		marks: a.tb.marksVer, n: len(rows),
 	}
-	h := uint64(14695981039346656037)
-	mix := func(v uint64) { h ^= v; h *= 1099511628211 }
-	for _, ti := range rows {
-		mix(uint64(ti))
-		t := a.sbThread(ti)
-		if t == nil {
-			continue
-		}
-		id := t.ID
-		var bits uint64
-		if a.sbBusy(id) {
-			bits |= 1
-			if a.tb.busyAt == nil {
-				a.tb.busyAt = map[string]time.Time{}
-			}
-			a.tb.busyAt[id] = now
-		}
-		if a.tbWaits(id) > 0 {
-			bits |= 2
-		}
-		if a.threadUnread(id) {
-			bits |= 4
-		}
-		if a.ux26Failed(id) {
-			bits |= 8
-		}
-		mix(bits)
-	}
-	k.marks = h
-	return k
 }
 
 // tbColumns sorts the chats into the board's four columns and counts the
 // archived ones. A chat lands in exactly one column; Done is newest first.
 //
 // The columns are read again only when tbColsKeyNow says something they are
-// read from changed — which includes the marks that bump no counter (an
-// unread mark, a pending approval, a turn that started), because those are
-// in the key's digest. A held card keeps the columns as they were until
-// tbBusyHold runs out; tbPage wakes the page for it (c.After).
+// read from changed — which includes every mark the chats carry, through the
+// version their writers bump (tbMarksChanged). A held card keeps the columns
+// as they were until tbBusyHold runs out; tbPage wakes the page for it
+// (c.After).
 func (a *App) tbColumns(rows []int, now time.Time) tbCols {
 	cc := &a.tb.cols
-	k := a.tbColsKeyNow(rows, now)
+	k := a.tbColsKeyNow(rows)
 	if cc.valid && cc.key == k && (cc.hold.IsZero() || now.Before(cc.hold)) {
 		return cc.cols
 	}
 	out := tbCols{manual: map[string]bool{}}
 	lc := a.tbLeadsFor(rows)
+	a.tbBusyBook(rows, now)
 	hold := time.Time{}
 	for _, ti := range rows {
 		t := a.sbThread(ti)
@@ -164,12 +131,12 @@ func (a *App) tbColumns(rows []int, now time.Time) tbCols {
 		case tbColDone:
 			out.done = append(out.done, ti)
 		}
-		// A chat that has stopped but is still held in progress says when
-		// the hold ends; the columns must be read again by then.
-		if at, ok := a.tb.busyAt[t.ID]; ok && !a.sbBusy(t.ID) {
-			if until := at.Add(tbBusyHold); until.After(now) && (hold.IsZero() || until.Before(hold)) {
-				hold = until
-			}
+	}
+	// A chat that has stopped but is still held in progress says when the
+	// hold ends; the columns must be read again by then.
+	for _, until := range a.tb.busyHeld {
+		if until.After(now) && (hold.IsZero() || until.Before(hold)) {
+			hold = until
 		}
 	}
 	slices.SortStableFunc(out.done, func(x, y int) int {
@@ -251,31 +218,51 @@ func (a *App) tbClass(t *api.Thread, now time.Time, lc *tbLeads) (col string, ma
 	return col, false
 }
 
+// tbBusyBook rebuilds the running hold for the chats the board has: one that
+// runs is seen, one seen running that has stopped holds its card in progress
+// for tbBusyHold from now, and one still inside its hold keeps it. The book
+// is built from the rows each time, so a chat the board no longer shows is
+// not carried in it.
+func (a *App) tbBusyBook(rows []int, now time.Time) {
+	seen := make(map[string]bool, len(rows))
+	held := map[string]time.Time{}
+	for _, ti := range rows {
+		t := a.sbThread(ti)
+		if t == nil {
+			continue
+		}
+		id := t.ID
+		switch {
+		case a.sbBusy(id):
+			seen[id] = true
+		case a.tb.busySeen[id]:
+			held[id] = now.Add(tbBusyHold) // it stopped since the last read
+		default:
+			if until, ok := a.tb.busyHeld[id]; ok && now.Before(until) {
+				held[id] = until
+			}
+		}
+	}
+	a.tb.busySeen, a.tb.busyHeld = seen, held
+}
+
 // tbBusy is sbBusy with a hold: a chat that just stopped keeps its card in
 // progress for tbBusyHold (400ms), so a compaction or a turn that ends and
 // starts again inside that window does not throw the card out of the column
 // and back in.
+//
+// The hold is read from the book tbColumns rebuilt for this read of the
+// columns; a frame that reads them from its cache asks nothing of it.
 func (a *App) tbBusy(id string, now time.Time) bool {
 	if a.sbBusy(id) {
-		if a.tb.busyAt == nil {
-			a.tb.busyAt = map[string]time.Time{}
-		}
-		a.tb.busyAt[id] = now
 		return true
 	}
-	at, ok := a.tb.busyAt[id]
-	if !ok {
-		return false
-	}
-	if now.Sub(at) < tbBusyHold {
-		return true
-	}
-	delete(a.tb.busyAt, id)
-	return false
+	until, ok := a.tb.busyHeld[id]
+	return ok && now.Before(until)
 }
 
-// tbCols_ are the columns in their order: to do, in progress, waiting on the
-// person, done.
+// tbColDefs are the columns in their order: to do, in progress, waiting on
+// the person, done.
 func (a *App) tbColDefs(cols *tbCols) []tbCol {
 	return []tbCol{
 		{key: tbColTodo, title: i18n.T("sidebar.gtd.todo", "To Do"), drop: tbColTodo,

@@ -139,6 +139,7 @@ func (a *App) msgSubApplySnapshot(subagentThreads []string) {
 		}
 	}
 	s.subSnap = next
+	a.tbMarksChanged()
 	for id := range next {
 		a.msgSubFetchLive(id, false)
 	}
@@ -227,6 +228,7 @@ func (a *App) msgSubApply(typ string, ev msgSubEvent) {
 	}
 	if a.msgSubHasRunning(tid) != wasRunning {
 		a.sb.gtdRev++
+		a.tbMarksChanged()
 		a.sbTouch()
 		a.ux22AwakeSync()
 	}
@@ -320,6 +322,7 @@ func (a *App) msgSubTakeLive(threadID string, live []api.MsgLiveSubagent) {
 	s := a.msgTools()
 	wasRunning := a.msgSubHasRunning(threadID)
 	delete(s.subSnap, threadID)
+	a.tbMarksChanged()
 	for _, l := range live {
 		if l.Context.ThreadID == "" {
 			l.Context.ThreadID = threadID
@@ -404,6 +407,7 @@ func (a *App) msgSubSettle(threadID string) {
 			}
 			if a.msgSubHasRunning(threadID) != wasRunning {
 				a.sb.gtdRev++
+				a.tbMarksChanged()
 				a.sbTouch()
 				a.ux22AwakeSync()
 			}

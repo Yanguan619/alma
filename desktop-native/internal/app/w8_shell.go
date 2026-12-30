@@ -53,6 +53,7 @@ func (a *App) w8Unread(c *ui.Context, st *w8State) {
 							a.unread = map[string]bool{}
 						}
 						a.unread[id] = true
+						a.tbMarksChanged()
 					}
 				}
 			}
@@ -131,6 +132,7 @@ func (a *App) w8OnCompleted(ev api.Event) {
 		return
 	}
 	a.unread[d.ThreadID] = true
+	a.tbMarksChanged()
 }
 
 // ---- activate ----

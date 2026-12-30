@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/egoist/mygo/ui"
 
@@ -38,10 +37,11 @@ const (
 )
 
 const (
-	// tbColMinW is a column's readable narrowest, and a floor: the board
-	// never draws a narrower column. Where four of them do not fit the page
-	// they are not squeezed — the page switches to another mode (tbLayout).
-	tbColMinW   = 150
+	// tbColMinW is the narrowest a column is drawn: a card's own readable
+	// narrowest (150) plus the column's own inset (tbColPadX, both sides).
+	// It is a floor, not a wish: where four columns at this width do not fit
+	// the page they are not squeezed — the page switches mode (tbLayout).
+	tbColMinW   = 150 + 2*tbColPadX // 162
 	tbColGap    = 10
 	tbPadX      = 14
 	tbCardGap   = 6
@@ -58,9 +58,13 @@ const (
 	tbSwitchRowH = 26
 )
 
+// tbColPadX is a column's inset either side of its cards: the width a card
+// loses to the column it sits in (tbColumn's Padding(0, 6, 6, 6)).
+const tbColPadX = 6
+
 // tbColsMinW is the width the four columns ask for: four at their readable
 // narrowest, the gaps between them and the page's own padding.
-const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX // 658
+const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX // 706
 
 // The panel's width, as the Team page's private pane keeps its own.
 const (
@@ -84,9 +88,9 @@ const tbColsBesideW = tbColsMinW + tbPaneMinW // 918
 //	replace  the panel takes the page; the columns are not drawn at all
 //	stack    no panel and no room for four columns: one full-width section each
 //
-// A card on screen is therefore always either at least tbColMinW wide, or in
-// a stacked section of at most tbStackMaxW: there is no width in between,
-// and nothing scrolls sideways.
+// A card on screen is therefore always either at least tbColMinW-tbColPadX
+// wide (150), or in a stacked section of at most tbStackMaxW: there is no
+// width in between, and nothing scrolls sideways.
 type tbLayout int
 
 const (
@@ -137,14 +141,26 @@ type tbState struct {
 	// something they are read from changed, not every frame.
 	cols tbColsCache
 
-	// waitIdx is every chat's waiting approvals and questions, built once a
-	// frame (tbWaitsIndex).
+	// waitIdx is every chat's waiting approvals and questions, built once
+	// per marks version (tbWaitsIndex) and reused until one changes.
 	waitIdx    map[string][2]int
-	waitKey    tbWaitKey
+	waitVer    int
 	waitBuilds int
 
-	// busyAt is when each chat was last seen running (tbBusy).
-	busyAt map[string]time.Time
+	// marksVer is the version of the marks the columns are read from. Every
+	// place one of them changes bumps it (tbMarksChanged): an unread mark, a
+	// failed reply, a waiting approval or question, a turn that starts or
+	// stops, an active subagent, a compaction. The columns' key holds the
+	// version, so asking whether they must be read again costs one integer
+	// compare instead of a walk of the chats.
+	marksVer int
+
+	// busySeen is the chats that were running at the last read of the
+	// columns; busyHeld is when the hold runs out for a chat that has
+	// stopped (tbBusy). Both are rebuilt with the columns from the rows the
+	// board has, so a chat the board no longer shows leaves them.
+	busySeen map[string]bool
+	busyHeld map[string]time.Time
 
 	// flash is the light a card gives just after a drop that kept it in its
 	// column anyway (a running chat put in To do), by chat id.
@@ -331,37 +347,35 @@ func (a *App) tbRows() []int {
 	return out
 }
 
-// tbWaitKey is the shape of the pending lists the waiting index was built
-// from: their lengths and where they start, both O(1). The watcher replaces
-// the lists whole (they are read from a socket and handed over), so a new
-// shape is a new index; a list changed in place, at the same length and the
-// same first element, is not one it makes.
-type tbWaitKey struct {
-	na, nq int
-	pa, pq unsafe.Pointer
-}
+// tbMarksChanged records that a mark the board's columns are read from has
+// changed: an unread mark, a failed reply, a waiting approval or question, a
+// turn that starts or stops, an active subagent, a compaction. It is the one
+// place that version lives, and every writer of those marks calls it — the
+// columns' key (tbColsKeyNow) and the waiting index (tbWaitsIndex) are read
+// under it, so both are one integer compare per frame.
+//
+// TestTbMarksBumpAtEveryWrite scans this package for the writes and fails if
+// one of them does not bump it.
+func (a *App) tbMarksChanged() { a.tb.marksVer++ }
 
-// tbWaitsIndex is every chat's waiting approvals and questions, in one map
-// built once a frame. The board asks for a chat's count several times a
-// frame — the column rule, the card, the panel's chip — and each answer used
-// to walk every pending request: that is the O(chats × requests) the index
-// takes away.
+// tbWaitsIndex is every chat's waiting approvals and questions, in one map,
+// built again only when the marks' version moves (tbMarksChanged). The board
+// asks for a chat's count several times a frame — the column rule, the card,
+// the panel's chip — and each answer used to walk every pending request:
+// that is the O(chats × requests) the index takes away.
+//
+// The version, not the shape of the lists, says when to build it again: an
+// approval whose thread changes in place, at the same length, is a change
+// like any other.
 func (a *App) tbWaitsIndex() map[string][2]int {
 	s := a.msgPending()
 	if s == nil {
 		return nil
 	}
-	k := tbWaitKey{na: len(s.approvals), nq: len(s.questions)}
-	if k.na > 0 {
-		k.pa = unsafe.Pointer(&s.approvals[0])
-	}
-	if k.nq > 0 {
-		k.pq = unsafe.Pointer(&s.questions[0])
-	}
-	if a.tb.waitIdx != nil && a.tb.waitKey == k {
+	if a.tb.waitIdx != nil && a.tb.waitVer == a.tb.marksVer {
 		return a.tb.waitIdx
 	}
-	idx := make(map[string][2]int, k.na+k.nq)
+	idx := make(map[string][2]int, len(s.approvals)+len(s.questions))
 	for i := range s.approvals {
 		id := s.approvals[i].ThreadID
 		e := idx[id]
@@ -374,7 +388,7 @@ func (a *App) tbWaitsIndex() map[string][2]int {
 		e[1]++
 		idx[id] = e
 	}
-	a.tb.waitIdx, a.tb.waitKey = idx, k
+	a.tb.waitIdx, a.tb.waitVer = idx, a.tb.marksVer
 	a.tb.waitBuilds++
 	return idx
 }
@@ -386,9 +400,9 @@ func (a *App) tbWaits(id string) int {
 }
 
 // tbWaitsSplit is how many tool approvals and ask-user questions wait on
-// id, apart: the card says which. It reads the frame's index
-// (tbWaitsIndex); with no watcher state to index it falls back to the hook
-// that scans the lists.
+// id, apart: the card says which. It reads the index of the current marks
+// version (tbWaitsIndex); with no watcher state to index it falls back to
+// the hook that scans the lists.
 func (a *App) tbWaitsSplit(id string) (approvals, questions int) {
 	if sbWaitingCounts == nil {
 		return 0, 0

@@ -64,6 +64,7 @@ func (a *App) handleEvent(ev api.Event) {
 		}
 		_ = json.Unmarshal(ev.Data, &d)
 		a.generating = map[string]bool{}
+		a.tbMarksChanged()
 		a.genSnapSeen = true
 		for _, id := range d.IDs {
 			a.generating[id] = true
@@ -83,6 +84,7 @@ func (a *App) handleEvent(ev api.Event) {
 		was := a.generating[d.ID]
 		if d.IsGenerating {
 			a.generating[d.ID] = true
+			a.tbMarksChanged()
 			if !was {
 				a.sb.gtdRev++
 			}
@@ -105,6 +107,7 @@ func (a *App) handleEvent(ev api.Event) {
 			}
 		} else {
 			delete(a.generating, d.ID)
+			a.tbMarksChanged()
 			delete(ux50Since, d.ID)
 			if was {
 				a.sb.gtdRev++
@@ -304,6 +307,7 @@ func (a *App) handleEvent(ev api.Event) {
 	case "thread_deleted":
 		a.removeThread(ev.ThreadID())
 		delete(a.unread, ev.ThreadID()) // w8: markRead
+		a.tbMarksChanged()
 		if a.trash.open {
 			a.trashLoad(nil) // it is in Recently Deleted now
 		}
@@ -745,6 +749,7 @@ func (a *App) sendTo(threadID, text string) {
 			a.generating = map[string]bool{}
 		}
 		a.generating[threadID] = true
+		a.tbMarksChanged()
 		ux50Since[threadID] = time.Now() // the server's echo finds it generating already
 		ts.lastStreamAt = time.Now()
 	}
@@ -758,6 +763,7 @@ func (a *App) sendTo(threadID, text string) {
 				a.removeMessages(ts, []string{oid}, "rollback")
 				if !generating {
 					delete(a.generating, threadID)
+					a.tbMarksChanged()
 					delete(ux50Since, threadID)
 				}
 				// Graceful degradation: never drop the user's words on a blip.

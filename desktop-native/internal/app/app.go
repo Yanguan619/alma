@@ -577,6 +577,7 @@ func (a *App) fetchThreads() {
 				for _, t := range ts {
 					if t.IsGenerating {
 						a.generating[t.ID] = true
+						a.tbMarksChanged()
 					}
 				}
 			}
@@ -1250,6 +1251,7 @@ func (a *App) removeThread(id string) {
 	delete(a.states, id)
 	a.pruneThreadCaches(id, ts)
 	delete(a.generating, id)
+	a.tbMarksChanged()
 	a.ux34OnRemoveThread(id)
 	if a.current == id {
 		a.current = ""

@@ -1119,12 +1119,14 @@ func (a *App) cmpCompact(key string) {
 		a.cmp.compacting = map[string]bool{}
 	}
 	a.cmp.compacting[key] = true
+	a.tbMarksChanged()
 	cl := a.client
 	model := a.pickModel()
 	go func() {
 		res, err := cl.CmpCompact(a.ctx, key, model)
 		a.update(func() {
 			delete(a.cmp.compacting, key)
+			a.tbMarksChanged()
 			msg := i18n.T("chat.compact.error", "Failed to compact conversation")
 			switch {
 			case err != nil:
@@ -1222,6 +1224,7 @@ func (a *App) cmpSend(key, typ, text string, atts []*cmpAtt, onErr func(error)) 
 			a.generating = map[string]bool{}
 		}
 		a.generating[key] = true
+		a.tbMarksChanged()
 		ux50Since[key] = time.Now() // the server's echo finds it generating already
 		ts.lastStreamAt = time.Now()
 	}
@@ -1233,6 +1236,7 @@ func (a *App) cmpSend(key, typ, text string, atts []*cmpAtt, onErr func(error)) 
 				a.removeMessages(ts, []string{oid}, "rollback")
 				if !wasGenerating && typ == "generate_response" {
 					delete(a.generating, key)
+					a.tbMarksChanged()
 					delete(ux50Since, key)
 				}
 				if onErr != nil {

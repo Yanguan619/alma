@@ -36,6 +36,7 @@ func (a *App) ux36SetUnread(ids []string, on bool) {
 		}
 		if on {
 			a.unread[id] = true
+			a.tbMarksChanged()
 			st := a.w8()
 			if st.manualUnread == nil {
 				st.manualUnread = map[string]bool{}
@@ -45,7 +46,7 @@ func (a *App) ux36SetUnread(ids []string, on bool) {
 				ux36Held = id
 			}
 		} else {
-			a.rsRead(id) // rs_readsync.go
+			a.rsRead(id) // rs_readsync.go: clears the dot, and says so
 			delete(a.w8().manualUnread, id)
 			if id == ux36Held {
 				ux36Held = ""

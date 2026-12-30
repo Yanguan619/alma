@@ -152,6 +152,7 @@ func (a *App) pruneLeadChildUnread() {
 	for id, on := range a.unread {
 		if on && a.suppressLeadChildUnread(id) {
 			delete(a.unread, id)
+			a.tbMarksChanged()
 		}
 	}
 }
