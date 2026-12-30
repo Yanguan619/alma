@@ -116,19 +116,20 @@ func TestTbColumns(t *testing.T) {
 	a.w8().failed = map[string]bool{"c10": true}
 	// 11: unread and idle.
 	a.unread["c11"] = true
+	a.tbMarksChanged() // the writers of these marks bump it; the test writes them itself
 	a.sbTouch()
 
 	want := map[string]string{
-		"c0": tbColProg,  // running
-		"c1": tbColTodo,  // to do
-		"c2": tbColProg,  // put in progress by hand
-		"c3": tbColDone,  // done
-		"c4": "",         // archived: off the board
-		"c5": tbColProg,  // running, untriaged
-		"c6": tbColProg,  // running over a to-do
-		"c7": tbColProg,  // running over a done
-		"c8": tbColNeeds, // approvals
-		"c9": tbColNeeds, // a question
+		"c0":  tbColProg,  // running
+		"c1":  tbColTodo,  // to do
+		"c2":  tbColProg,  // put in progress by hand
+		"c3":  tbColDone,  // done
+		"c4":  "",         // archived: off the board
+		"c5":  tbColProg,  // running, untriaged
+		"c6":  tbColProg,  // running over a to-do
+		"c7":  tbColProg,  // running over a done
+		"c8":  tbColNeeds, // approvals
+		"c9":  tbColNeeds, // a question
 		"c10": tbColNeeds, // failed
 		"c11": tbColNeeds, // unread, idle
 	}
@@ -177,23 +178,28 @@ func TestTbColumns(t *testing.T) {
 func TestTbBusyHold(t *testing.T) {
 	a, _ := tbBoard(t, 2)
 	now := time.Now()
+	rows := a.tbRows()
 	a.generating = map[string]bool{"c0": true}
-	if col := tbColOf(a, "c0"); col != tbColProg {
+	a.tbMarksChanged()
+	a.tbColumns(rows, now)
+	if col := tbColOfCached(a, "c0"); col != tbColProg {
 		t.Fatalf("running chat in %q", col)
 	}
 	a.generating = map[string]bool{}
-	// Read with the clock tbBusy was last given.
-	col, _ := a.tbClass(a.threadByID("c0"), now.Add(tbBusyHold/2), nil)
-	if col != tbColProg {
+	a.tbMarksChanged()
+	a.tbColumns(rows, now)
+	// Half the hold later the card is still there; past it, it has gone.
+	a.tbColumns(rows, now.Add(tbBusyHold/2))
+	if col := tbColOfCached(a, "c0"); col != tbColProg {
 		t.Fatalf("held %q, want it still in progress", col)
 	}
-	col, _ = a.tbClass(a.threadByID("c0"), now.Add(tbBusyHold+time.Second), nil)
-	if col == tbColProg {
+	a.tbColumns(rows, now.Add(tbBusyHold+time.Second))
+	if col := tbColOfCached(a, "c0"); col == tbColProg {
 		t.Fatal("still in progress past the hold")
 	}
 	// A chat that never ran is not held.
-	col, _ = a.tbClass(a.threadByID("c1"), now.Add(tbBusyHold/2), nil)
-	if col == tbColProg {
+	a.tbColumns(rows, now.Add(tbBusyHold+time.Second))
+	if col := tbColOfCached(a, "c1"); col == tbColProg {
 		t.Fatalf("an idle chat is in %q", col)
 	}
 }
@@ -231,6 +237,7 @@ func TestTbPageRenders(t *testing.T) {
 	a, tt := tbBoard(t, 5)
 	a.generating = map[string]bool{"c0": true}
 	a.unread = map[string]bool{"c1": true}
+	a.tbMarksChanged()
 	a.sbTouch()
 	tbFrames(tt)
 	for _, h := range []string{
@@ -460,6 +467,7 @@ func tbFitApp(t *testing.T, winW int, pane bool) (*App, *ui.Tester) {
 	a.threads[1].Metadata = json.RawMessage(`{"gtdStatus":"in_progress"}`)
 	a.threads[2].Metadata = json.RawMessage(`{"gtdStatus":"done"}`)
 	a.unread = map[string]bool{"c3": true}
+	a.tbMarksChanged()
 	a.sbTouch()
 	a.navigate(tbRoute)
 	tbFrames(tt)
@@ -528,8 +536,8 @@ func TestTbColumnsFitPage(t *testing.T) {
 			if colsR < pageR-1 {
 				t.Errorf("the columns end at %v, leaving %v of the page unused", colsR, pageR-colsR)
 			}
-			if tbColW(boxes[0]) < tbColMinW-0.6 {
-				t.Errorf("a column is only %v wide in a %d window", tbColW(boxes[0]), tc.winW)
+			if boxes[0].W < tbCardMinW-0.6 {
+				t.Errorf("a card is only %v wide in a %d window, under the %d it is read at", boxes[0].W, tc.winW, tbCardMinW)
 			}
 		})
 	}
@@ -572,4 +580,3 @@ func TestTbColumnsStack(t *testing.T) {
 		})
 	}
 }
-

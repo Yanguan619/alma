@@ -87,6 +87,7 @@ func TestTbDropWritesStatus(t *testing.T) {
 func TestTbDropRunningCardKeepsProgress(t *testing.T) {
 	a, tt := tbBoard(t, 2)
 	a.generating = map[string]bool{"c0": true}
+	a.tbMarksChanged()
 	a.sbTouch()
 	tbFrames(tt)
 	if col := tbColOf(a, "c0"); col != tbColProg {

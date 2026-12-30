@@ -39,6 +39,7 @@ func tbPaneApp(t *testing.T) (*App, *ui.Tester) {
 func TestTbPaneOpensChat(t *testing.T) {
 	a, tt := tbPaneApp(t)
 	a.unread = map[string]bool{"c0": true}
+	a.tbMarksChanged()
 	a.sbTouch()
 	tbFrames(tt)
 	a.tbPick("c0", tbColProg, false)

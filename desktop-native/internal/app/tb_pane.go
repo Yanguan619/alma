@@ -72,7 +72,7 @@ func (a *App) tbPaneView(c *ui.Context, p *theme.Palette, pageW float32) {
 		a.tb.readFor = id
 		a.rsRead(id) // opened is read, on every device
 	}
-	ui.Row(c.Key("tb-pane-"+id)).Width(w).MinWidth(tbPaneMinW).Shrink(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c.Key("tb-pane-" + id)).Width(w).MinWidth(tbPaneMinW).Shrink(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		line := ui.Box(c.Key("tb-pane-div")).Width(0.8125).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 			a.tbPaneHeader(c, p, id)

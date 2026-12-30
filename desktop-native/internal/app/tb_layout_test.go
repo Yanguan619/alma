@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -13,14 +14,12 @@ import (
 
 // The board's modes, as the geometry reads them.
 //
-// A card is measured as the box the tester finds for its title; the column
-// it sits in is that box plus the column's own inset (tbColumn's Padding(0,
-// 6, 6, 6)). tbColMinW is the column's floor: at the page's narrowest
-// beside-mode the columns are 150 and the cards 138, and the words inside
-// them are what the 113.25 of content width holds.
-const tbColPadX = 6
-
-func tbColW(card ui.Rect) float32 { return card.W + 2*tbColPadX }
+// A card is measured as the box the tester finds for its title: that box is
+// the card's own width, which is what the rule is about — a card is never
+// narrower than tbCardMinW, and where four of them do not fit the page they
+// are stacked instead (tbLayout). tbColMinW is that floor plus the column's
+// inset (tbColumn's Padding(0, 6, 6, 6)).
+const tbCardMinW = tbColMinW - 2*tbColPadX // 150
 
 // The mode is a function of the page's width and whether a chat is open in
 // the panel, and of nothing else.
@@ -31,11 +30,11 @@ func TestTbLayoutModes(t *testing.T) {
 		sel   string
 		want  tbLayout
 	}{
-		{0, "", tbLayoutStack}, {360, "", tbLayoutStack}, {559, "", tbLayoutStack}, {657, "", tbLayoutStack},
-		{658, "", tbLayoutBoard}, {917, "", tbLayoutBoard}, {918, "", tbLayoutBoard}, {1200, "", tbLayoutBoard},
+		{0, "", tbLayoutStack}, {360, "", tbLayoutStack}, {559, "", tbLayoutStack}, {705, "", tbLayoutStack},
+		{706, "", tbLayoutBoard}, {965, "", tbLayoutBoard}, {966, "", tbLayoutBoard}, {1200, "", tbLayoutBoard},
 		{0, "c0", tbLayoutReplace}, {360, "c0", tbLayoutReplace}, {559, "c0", tbLayoutReplace},
-		{657, "c0", tbLayoutReplace}, {658, "c0", tbLayoutReplace}, {917, "c0", tbLayoutReplace},
-		{918, "c0", tbLayoutBeside}, {1200, "c0", tbLayoutBeside},
+		{705, "c0", tbLayoutReplace}, {706, "c0", tbLayoutReplace}, {965, "c0", tbLayoutReplace},
+		{966, "c0", tbLayoutBeside}, {1200, "c0", tbLayoutBeside},
 	} {
 		a.tb.sel = tc.sel
 		if got := a.tbLayout(tc.pageW); got != tc.want {
@@ -59,10 +58,10 @@ func TestTbLayoutModes(t *testing.T) {
 
 // Every window width, with and without the panel: the board is always in one
 // of the four modes, and the cards are where that mode says they are. There
-// is no card between tbColMinW and the stack: nothing is squeezed, and
-// nothing is off the page.
+// is no card narrower than tbCardMinW outside the stack: nothing is squeezed,
+// and nothing is off the page.
 func TestTbBoardInvariants(t *testing.T) {
-	for _, winW := range []int{500, 600, 700, 760, 860, 928, 960, 1024, 1100, 1188, 1280, 1440, 1920} {
+	for _, winW := range []int{500, 600, 700, 760, 860, 928, 960, 971, 972, 1024, 1100, 1188, 1231, 1232, 1280, 1440, 1920} {
 		for _, pane := range []bool{false, true} {
 			name := fmt.Sprintf("%d", winW)
 			if pane {
@@ -102,9 +101,9 @@ func TestTbBoardInvariants(t *testing.T) {
 				default: // board, beside
 					boxes := tbBoardCards(t, tt)
 					for i, b := range boxes {
-						if tbColW(b) < tbColMinW-0.6 {
-							t.Errorf("column %d is %v wide, under the %d a column is read at (pageW %v, mode %d)",
-								i, tbColW(b), tbColMinW, pageW, lay)
+						if b.W < tbCardMinW-0.6 {
+							t.Errorf("card %d is %v wide, under the %d a card is read at (pageW %v, mode %d)",
+								i, b.W, tbCardMinW, pageW, lay)
 						}
 						if d := b.W - boxes[0].W; d > 0.6 || d < -0.6 {
 							t.Errorf("column %d is %v wide, column 0 is %v: the columns are not equal", i, b.W, boxes[0].W)
@@ -125,7 +124,7 @@ func TestTbBoardInvariants(t *testing.T) {
 							colsR, pageR, winW, paneW)
 					}
 					if colsR < pageR-1 {
-						t.Errorf("the columns end at %v, leaving %v of the page unused", colsR, pageR-colsR)
+						t.Errorf("the columns end at %v, leaving %v of the page unused (mode %d)", colsR, pageR-colsR, lay)
 					}
 				}
 			})
@@ -134,14 +133,15 @@ func TestTbBoardInvariants(t *testing.T) {
 }
 
 // The boundary itself: one point of page width apart, the panel stands
-// beside four readable columns, and then it takes the page.
+// beside four cards at their readable narrowest, and then it takes the page.
 func TestTbBoardBesideBoundary(t *testing.T) {
 	// The page is the window less the sidebar and its gutter; the tests
 	// measure it rather than trusting a number, so a change of the chrome
 	// fails here rather than in the mode.
-	a, tt := tbFitApp(t, 1184, true)
+	const winW = 1232 // pageW 966: tbColsBesideW
+	a, tt := tbFitApp(t, winW, true)
 	if d := a.tb.pageW - tbColsBesideW; d > 0.5 || d < -0.5 {
-		t.Fatalf("pageW is %v at a 1184 window, want the beside boundary %d", a.tb.pageW, tbColsBesideW)
+		t.Fatalf("pageW is %v at a %d window, want the beside boundary %d", a.tb.pageW, winW, tbColsBesideW)
 	}
 	if got := a.tbLayout(a.tb.pageW); got != tbLayoutBeside {
 		t.Fatalf("mode %d at pageW %v, want beside", got, a.tb.pageW)
@@ -150,15 +150,15 @@ func TestTbBoardBesideBoundary(t *testing.T) {
 		t.Fatalf("the panel is %v wide at the boundary, want at least %v", w, tbPaneMinW)
 	}
 	for i, b := range tbBoardCards(t, tt) {
-		if tbColW(b) < tbColMinW-0.6 {
-			t.Errorf("column %d is %v wide at the boundary, want at least %d", i, tbColW(b), tbColMinW)
+		if b.W < tbCardMinW-0.6 {
+			t.Errorf("card %d is %v wide at the boundary, want at least %d", i, b.W, tbCardMinW)
 		}
 	}
 
 	// One point narrower: the columns are not drawn, the panel has the page.
-	a2, tt2 := tbFitApp(t, 1183, true)
+	a2, tt2 := tbFitApp(t, winW-1, true)
 	if d := a2.tb.pageW - (tbColsBesideW - 1); d > 0.5 || d < -0.5 {
-		t.Fatalf("pageW is %v at a 1183 window, want %v", a2.tb.pageW, tbColsBesideW-1)
+		t.Fatalf("pageW is %v at a %d window, want %v", a2.tb.pageW, winW-1, tbColsBesideW-1)
 	}
 	if got := a2.tbLayout(a2.tb.pageW); got != tbLayoutReplace {
 		t.Fatalf("mode %d one point under the boundary, want replace", got)
@@ -170,11 +170,41 @@ func TestTbBoardBesideBoundary(t *testing.T) {
 	}
 }
 
+// The other boundary: the window at which four columns stand on their own
+// (tbColsMinW) and one point under it, where they stack.
+func TestTbBoardStackBoundary(t *testing.T) {
+	const winW = 972 // pageW 706: tbColsMinW
+	a, tt := tbFitApp(t, winW, false)
+	if d := a.tb.pageW - tbColsMinW; d > 0.5 || d < -0.5 {
+		t.Fatalf("pageW is %v at a %d window, want the columns' boundary %d", a.tb.pageW, winW, tbColsMinW)
+	}
+	if got := a.tbLayout(a.tb.pageW); got != tbLayoutBoard {
+		t.Fatalf("mode %d at pageW %v, want the four columns", got, a.tb.pageW)
+	}
+	for i, b := range tbBoardCards(t, tt) {
+		if b.W < tbCardMinW-0.6 {
+			t.Errorf("card %d is %v wide at the boundary, want at least %d", i, b.W, tbCardMinW)
+		}
+	}
+	// One point narrower: one section above the other, full width.
+	a2, tt2 := tbFitApp(t, winW-1, false)
+	if got := a2.tbLayout(a2.tb.pageW); got != tbLayoutStack {
+		t.Fatalf("mode %d one point under the boundary, want the stack", got)
+	}
+	boxes := tbBoardCards(t, tt2)
+	for i, b := range boxes {
+		if i > 0 && b.Y <= boxes[i-1].Y {
+			t.Errorf("section %d is not under the one above it", i)
+		}
+	}
+}
+
 // The panel's header at its narrowest: the title keeps tbPaneTitleMinW and
 // the status chip gives way, rather than the title going to nothing.
 func TestTbPaneHeaderAtItsNarrowest(t *testing.T) {
-	a, tt := tbFitApp(t, 1184, true) // pageW 918: the panel is 260, its narrowest
+	a, tt := tbFitApp(t, 1232, true) // pageW 966: the panel is 260, its narrowest
 	a.msgPend.approvals = []api.ApprovalRequest{{RequestID: "r1", ThreadID: "c3"}}
+	a.tbMarksChanged()
 	a.sbTouch()
 	tbFrames(tt)
 	if w := a.tbPaneW(a.tb.pageW); w != tbPaneMinW {
@@ -207,14 +237,14 @@ func TestTbPaneHeaderAtItsNarrowest(t *testing.T) {
 	}
 }
 
-// The waiting line fits a column at tbColMinW: the words the card shows are
-// no wider than the 113.25 of content a 150 column leaves (150, less the
-// column's 12 and the card's padding and border).
+// The waiting line fits a card at tbCardMinW: the words the card shows are
+// no wider than the 125.25 of content a 150 card leaves (150, less the
+// card's padding and border).
 func TestTbWaitLineFitsItsColumn(t *testing.T) {
 	old := i18n.Language()
 	i18n.SetLanguage("en")
 	t.Cleanup(func() { i18n.SetLanguage(old) })
-	const content = tbColMinW - 2*tbColPadX - 2*11.375 - 2
+	const content = tbCardMinW - 2*11.375 - 2
 	for _, s := range []string{
 		i18n.T("threads.board.wait.approvals", "Approval · {{count}}", "count", 1),
 		i18n.T("threads.board.wait.questions", "Answer · {{count}}", "count", 1),
@@ -246,10 +276,12 @@ func tbTextW(t *testing.T, s string) float32 {
 	return r.W
 }
 
-// The columns are read again only when something they are read from
-// changed: two frames that changed nothing read them once, and a mark that
-// bumps no counter at all — an unread mark, a pending approval, a turn that
-// started — is such a change.
+// The columns are read again when the marks' version moves, and only then:
+// two frames that changed nothing read them once, and every mark the board
+// sorts by — unread, a pending approval or question, a failed reply, a turn
+// that started, a compaction, an active subagent — bumps it where it is
+// written. Each of those is a chat's column changing with no other counter
+// to say so.
 func TestTbColumnsMemo(t *testing.T) {
 	a, tt := tbBoard(t, 6)
 	tbFrames(tt)
@@ -260,33 +292,40 @@ func TestTbColumnsMemo(t *testing.T) {
 	if n := a.tb.cols.rebuilds; n != 1 {
 		t.Fatalf("two frames that changed nothing read the columns %d times, want 1", n)
 	}
-	// Unread: no counter moves for it.
-	a.unread["c2"] = true
-	tt.Frame()
-	if n := a.tb.cols.rebuilds; n != 2 {
-		t.Fatalf("an unread mark read the columns %d times, want 2", n)
+	step := func(n int, what, id, want string) {
+		t.Helper()
+		tt.Frame()
+		if got := a.tb.cols.rebuilds; got != n {
+			t.Fatalf("%s read the columns %d times, want %d", what, got, n)
+		}
+		if got := tbColOfCached(a, id); got != want {
+			t.Fatalf("after %s, %s is in %q, want %q", what, id, got, want)
+		}
 	}
-	if col := tbColOfCached(a, "c2"); col != tbColNeeds {
-		t.Fatalf("the chat marked unread is in %q, want the waiting column", col)
-	}
-	// A pending approval: the watcher's list, no counter either.
+	// Unread, through the writer the chat's menu and the palette use.
+	a.ux36SetUnread([]string{"c2"}, true)
+	step(2, "an unread mark", "c2", tbColNeeds)
+	// A pending approval: the watcher's list, replaced whole.
 	a.msgPend.approvals = []api.ApprovalRequest{{RequestID: "r1", ThreadID: "c3"}}
-	tt.Frame()
-	if n := a.tb.cols.rebuilds; n != 3 {
-		t.Fatalf("a pending approval read the columns %d times, want 3", n)
-	}
-	if col := tbColOfCached(a, "c3"); col != tbColNeeds {
-		t.Fatalf("the chat with an approval is in %q, want the waiting column", col)
-	}
+	a.tbMarksChanged()
+	step(3, "a pending approval", "c3", tbColNeeds)
+	// A question waiting on the person.
+	a.msgPend.questions = []api.QuestionRequest{{RequestID: "q1", ThreadID: "c1"}}
+	a.tbMarksChanged()
+	step(4, "a pending question", "c1", tbColNeeds)
+	// A reply that failed, through generation_error's own writer.
+	a.ux26OnError("c5")
+	step(5, "a failed reply", "c5", tbColNeeds)
 	// A turn that started.
 	a.generating = map[string]bool{"c4": true}
-	tt.Frame()
-	if n := a.tb.cols.rebuilds; n != 4 {
-		t.Fatalf("a running turn read the columns %d times, want 4", n)
-	}
-	if col := tbColOfCached(a, "c4"); col != tbColProg {
-		t.Fatalf("the running chat is in %q, want the running column", col)
-	}
+	a.tbMarksChanged()
+	step(6, "a running turn", "c4", tbColProg)
+	// A compaction in flight.
+	a.cvSetCompacting("c0", true)
+	step(7, "a compaction", "c0", tbColProg)
+	// An active subagent run.
+	a.msgSubApplySnapshot([]string{"c0"})
+	step(8, "an active subagent", "c0", tbColProg)
 	// And nothing changes again.
 	base := a.tb.cols.rebuilds
 	tt.Frame()
@@ -302,11 +341,13 @@ func TestTbColumnsMemo(t *testing.T) {
 func TestTbColumnsBusyHoldWithMemo(t *testing.T) {
 	a, tt := tbBoard(t, 2)
 	a.generating = map[string]bool{"c0": true}
+	a.tbMarksChanged()
 	tbFrames(tt)
 	if col := tbColOfCached(a, "c0"); col != tbColProg {
 		t.Fatalf("the running chat is in %q", col)
 	}
 	a.generating = nil
+	a.tbMarksChanged()
 	tt.Frame()
 	if col := tbColOfCached(a, "c0"); col != tbColProg {
 		t.Fatalf("the chat left the running column at once (%q)", col)
@@ -320,6 +361,37 @@ func TestTbColumnsBusyHoldWithMemo(t *testing.T) {
 	tt.Advance(40*time.Millisecond + 16*time.Millisecond)
 	if col := tbColOfCached(a, "c0"); col == tbColProg {
 		t.Fatal("the chat is still in the running column past the hold")
+	}
+	// The book is rebuilt with the columns: a chat that ran and then left
+	// the board is not carried in it.
+	if len(a.tb.busyHeld) != 0 {
+		t.Fatalf("busyHeld still holds %v after the hold ran out", a.tb.busyHeld)
+	}
+	if len(a.tb.busySeen) != 0 {
+		t.Fatalf("busySeen still holds %v with nothing running", a.tb.busySeen)
+	}
+}
+
+// A chat that leaves the board takes its place in the running book with it:
+// the book is as big as the board, not as big as the account.
+func TestTbBusyBookFollowsTheRows(t *testing.T) {
+	a, tt := tbBoard(t, 3)
+	a.generating = map[string]bool{"c0": true, "c2": true}
+	a.tbMarksChanged()
+	tbFrames(tt)
+	if !a.tb.busySeen["c0"] || !a.tb.busySeen["c2"] {
+		t.Fatalf("busySeen %v, want the two running chats", a.tb.busySeen)
+	}
+	// c2 goes (archived): its place in the book goes with it.
+	a.threads[2].Metadata = json.RawMessage(`{"gtdStatus":"archived"}`)
+	a.sbTouch()
+	a.tbMarksChanged()
+	tbFrames(tt)
+	if a.tb.busySeen["c2"] {
+		t.Fatalf("busySeen %v still holds the chat the board no longer shows", a.tb.busySeen)
+	}
+	if len(a.tb.busySeen) != 1 || len(a.tb.busyHeld) != 0 {
+		t.Fatalf("busySeen %v busyHeld %v, want one running chat and no holds", a.tb.busySeen, a.tb.busyHeld)
 	}
 }
 
@@ -339,13 +411,16 @@ func tbColOfCached(a *App, id string) string {
 	return ""
 }
 
-// The waiting counts are one index a frame, not a walk of the pending lists
-// per chat: a settled frame builds nothing, and a new list builds it once.
+// The waiting counts are one index, built once per marks version, not a walk
+// of the pending lists per chat: a settled frame builds nothing, a new list
+// builds it once, and an approval that changes thread in place — same length,
+// same first element — is a change like any other.
 func TestTbWaitsIndex(t *testing.T) {
 	a, tt := tbBoard(t, 4)
 	a.msgPend.approvals = []api.ApprovalRequest{
 		{RequestID: "r1", ThreadID: "c0"}, {RequestID: "r2", ThreadID: "c0"}}
 	a.msgPend.questions = []api.QuestionRequest{{RequestID: "q1", ThreadID: "c1"}}
+	a.tbMarksChanged()
 	tbFrames(tt)
 	built := a.tb.waitBuilds
 	if built == 0 {
@@ -368,6 +443,7 @@ func TestTbWaitsIndex(t *testing.T) {
 	}
 	// A new list: built again, once.
 	a.msgPend.approvals = append(a.msgPend.approvals, api.ApprovalRequest{RequestID: "r3", ThreadID: "c1"})
+	a.tbMarksChanged()
 	tt.Frame()
 	tt.Frame()
 	if a.tb.waitBuilds != built+1 {
@@ -375,6 +451,21 @@ func TestTbWaitsIndex(t *testing.T) {
 	}
 	if ap, q := a.tbWaitsSplit("c1"); ap != 1 || q != 1 {
 		t.Fatalf("c1 waits on %d approvals and %d questions, want 1 and 1", ap, q)
+	}
+	// The same list, one entry pointing at another chat: the index is built
+	// again, and the chat it moved to is the one that waits.
+	a.msgPend.approvals[1] = api.ApprovalRequest{RequestID: "r2", ThreadID: "c3"}
+	a.tbMarksChanged()
+	tt.Frame()
+	tt.Frame()
+	if a.tb.waitBuilds != built+2 {
+		t.Fatalf("an approval that changed chat built the index %d times, want 1", a.tb.waitBuilds-built-1)
+	}
+	if ap, _ := a.tbWaitsSplit("c3"); ap != 1 {
+		t.Fatalf("c3 waits on %d approvals, want 1", ap)
+	}
+	if ap, _ := a.tbWaitsSplit("c0"); ap != 1 {
+		t.Fatalf("c0 waits on %d approvals, want 1", ap)
 	}
 }
 
