@@ -249,6 +249,9 @@ func (a *App) chatListState(ts *threadState) *ui.ListState {
 	if a.ux34DockBuilding() {
 		return a.ux34DockList(ts)
 	}
+	if a.tb.paneBuilding { // the session board's panel (tb_pane.go)
+		return a.tbPaneList(ts)
+	}
 	return &ts.list
 }
 

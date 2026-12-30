@@ -7386,6 +7386,55 @@
         "unreachNote": "现在读不到这个文件，下面是这个聊天里写的内容。",
         "allChanges": "显示全部 {{count}} 处改动"
     },
+    "threads": {
+        "board": {
+            "title": "会话看板",
+            "open": "打开会话看板",
+            "back": "返回会话列表",
+            "search": "搜索会话",
+            "more": "还有 {{count}} 个 · 打开列表",
+            "archived": "已归档 {{count}}",
+            "archivedTip": "已归档的会话在侧边栏的「已归档」里",
+            "colTip": {
+                "todo": "把会话拖到这里做计划；正在跑的会话会留在进行中",
+                "progress": "正在运行的会话会自动收进来；你也可以拖来放",
+                "needs": "要你处理的会话会自动收进来；在板内回复或审批后它就离开",
+                "done": "做完的会话拖到这里"
+            },
+            "empty": {
+                "title": "还没有会话",
+                "todo": "没有待办的会话",
+                "progress": "没有在跑的会话",
+                "needs": "没有等你处理的",
+                "done": "还没有已完成的"
+            },
+            "chip": {
+                "mine": "{{status}} · 你放的",
+                "before": "{{status}} · 你之前放的",
+                "undo": "撤销"
+            },
+            "pinned": "已读，仍在等你处理 · 关掉面板后移出",
+            "wait": {
+                "approvals": "等待批准 · {{count}}",
+                "questions": "等你回答 · {{count}}"
+            },
+            "toast": {
+                "needs": "这列会自动收进要你处理的会话——在板内回复或审批后它就离开"
+            },
+            "act": {
+                "stop": "停止",
+                "done": "完成"
+            },
+            "pane": {
+                "openFull": "打开完整会话",
+                "close": "关闭",
+                "back": "‹ 看板",
+                "running": "正在运行",
+                "failed": "回复失败",
+                "subagents": "{{count}} 个子代理"
+            }
+        }
+    },
     "board": {
         "title": "看板",
         "new": "新建看板",

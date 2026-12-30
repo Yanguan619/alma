@@ -1117,6 +1117,7 @@ func (a *App) sbProjectCard(c *ui.Context, p *theme.Palette, op float32) {
 		a.qq2006ProfileCard(c, p)
 		if !collapsed {
 			a.hdsToggle(c, p, 9.25) // Alma/Herdr (hds_toggle.go); m3: pt-[calc(1.25rem-7px)]
+			a.tbSwitchRow(c, p)     // the session board's switch (tb_page.go)
 		}
 		if !collapsed {
 			// 3.25 on top: the first row sits as far under the tabs as

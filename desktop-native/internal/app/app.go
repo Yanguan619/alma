@@ -285,6 +285,8 @@ type App struct {
 	msgPend          *msgPendState
 	copiedAt         map[string]time.Time
 
+	tb tbState // the session board's own state (tb_page.go)
+
 	toolModel              string
 	toolModelKnown         bool
 	toolModelDismissed     bool

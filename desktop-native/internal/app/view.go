@@ -249,6 +249,7 @@ func (a *App) shortcuts(c *ui.Context) {
 		case a.bpFocusActive(): // bp_focus.go
 			a.bpFocusEsc()
 		case a.n3aReplyEscape(): // the focused composer's reply (n3a_reply.go)
+		case a.tbEscClose(): // the session board's panel (tb_page.go)
 		case a.ux1EscStop(): // last: Esc stops the open thread's turn (ux1_stop.go)
 		}
 	}
