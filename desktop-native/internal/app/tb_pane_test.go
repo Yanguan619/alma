@@ -192,7 +192,8 @@ func TestTbPaneBlankClickCloses(t *testing.T) {
 }
 
 // The panel's own width is remembered, between its narrowest and what
-// leaves the four columns room to stand.
+// leaves the columns room for one open column with a rail beside it; and it
+// never takes the width the four rails need, however wide it was saved.
 func TestTbPaneWidth(t *testing.T) {
 	a, _ := tbPaneApp(t)
 	if got := a.tbPaneW(1440); got != tbPaneDefaultW {
@@ -203,15 +204,35 @@ func TestTbPaneWidth(t *testing.T) {
 	if got := a.tbPaneW(1440); got != 500 {
 		t.Fatalf("the saved width reads %v, want 500", got)
 	}
-	// A page with no room for it: the columns keep tbColsMinW.
+	// A page wide enough for one open column and three rails (tbFoldOneW)
+	// gives the panel everything it asks for; a narrower one gives it what
+	// is left over, down to its own narrowest.
 	artPrefSet(tbPaneKey, 800.0)
 	a.tb.pane.width = 0
-	if got := a.tbPaneW(tbColsMinW + 400); got != 400 {
-		t.Fatalf("beside tbColsMinW the panel is %v, want 400", got)
+	if got := a.tbPaneW(tbFoldOneW + 400); got != 400 {
+		t.Fatalf("beside tbFoldOneW the panel is %v, want 400", got)
 	}
-	// And it never goes under its own narrowest, even when the columns have
-	// less than they ask for: they shrink rather than push the panel out.
-	if got := a.tbPaneW(700); got != tbPaneMinW {
-		t.Fatalf("the panel is %v wide, want its narrowest %v", got, tbPaneMinW)
+	if got, want := a.tbPaneW(tbFoldOneW+tbPaneMinW), float32(tbPaneMinW); got != want {
+		t.Fatalf("the panel is %v wide at its own boundary, want %v", got, want)
+	}
+	// Under that the panel keeps its own narrowest — the columns fold to
+	// their rails rather than the panel go under tbPaneMinW.
+	if got, want := a.tbPaneW(tbFoldOneW+120), float32(tbPaneMinW); got != want {
+		t.Fatalf("the panel is %v wide on a %v page, want its narrowest %v", got, tbFoldOneW+120, want)
+	}
+	// Under that the panel keeps its own narrowest and the columns fold to
+	// their rails: the rails' floor (tbFoldFloorW) comes before the panel's
+	// width, so the panel is what gives way.
+	if got, want := a.tbPaneW(tbFoldOneW+tbPaneMinW-1), float32(tbPaneMinW); got != want {
+		t.Fatalf("the panel is %v wide, want its narrowest %v", got, want)
+	}
+	if got, want := a.tbPaneW(tbFoldFloorW+tbPaneMinW), float32(tbPaneMinW); got != want {
+		t.Fatalf("the panel is %v wide with the rails at their floor, want %v", got, want)
+	}
+	if got, want := a.tbPaneW(tbFoldFloorW+120), float32(120); got != want {
+		t.Fatalf("the panel is %v wide and the rails are left %v, want %v", got, tbFoldFloorW, want)
+	}
+	if got, want := a.tbPaneW(300), float32(130); got != want {
+		t.Fatalf("the panel is %v wide on a 300 page, want the rails' floor 170 left to them", got)
 	}
 }

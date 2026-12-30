@@ -492,8 +492,8 @@ func tbBoardCards(t *testing.T, tt *ui.Tester) []ui.Rect {
 	return out
 }
 
-// The four columns share the page: they give way to the panel beside them
-// and to a narrower window, and all four stay on screen — no column is
+// The four columns share the page: four of them open, they are as wide as
+// each other whatever they hold, and all four stay on screen — no column is
 // pushed past the page to be scrolled to.
 func TestTbColumnsFitPage(t *testing.T) {
 	for _, tc := range []struct {
@@ -503,10 +503,13 @@ func TestTbColumnsFitPage(t *testing.T) {
 	}{
 		{"1440 with the panel open", 1440, true},
 		{"1440 alone", 1440, false},
-		{"1280 with the panel open", 1280, true},
+		{"1920 alone", 1920, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, tt := tbFitApp(t, tc.winW, tc.pane)
+			if a.tb.plan.k != tbNumCols {
+				t.Fatalf("%d columns open at pageW %v, want all four", a.tb.plan.k, a.tb.pageW)
+			}
 			boxes := tbBoardCards(t, tt)
 			// Equal shares: the row hands every column the same width.
 			for i, b := range boxes {
@@ -518,12 +521,8 @@ func TestTbColumnsFitPage(t *testing.T) {
 			// column's padding and the page's; the page runs to the
 			// window's right edge, less the panel.
 			pageL := boxes[0].X - tbColPadX - tbPadX
-			pageW := float32(tc.winW) - pageL
-			paneW := float32(0)
-			if tc.pane {
-				paneW = a.tbPaneW(pageW)
-			}
-			pageR := float32(tc.winW) - paneW
+			paneW := a.tb.paneW
+			pageR := pageL + a.tb.pageW - paneW
 			right := float32(0)
 			for _, b := range boxes {
 				right = max(right, b.X+b.W)
@@ -543,40 +542,125 @@ func TestTbColumnsFitPage(t *testing.T) {
 	}
 }
 
-// A window too narrow for four columns stacks them, one section above the
-// other, centred and no wider than tbStackMaxW: the board still shows every
-// column, it just does not put them side by side, and it never scrolls
-// sideways.
-func TestTbColumnsStack(t *testing.T) {
-	for _, winW := range []int{500, 700} {
-		t.Run(fmt.Sprint(winW), func(t *testing.T) {
-			a, tt := tbFitApp(t, winW, false)
-			if a.tb.sel != "" {
-				t.Fatalf("the panel is open on %q", a.tb.sel)
-			}
-			if got := a.tbLayout(a.tb.pageW); got != tbLayoutStack {
-				t.Fatalf("mode %d at pageW %v, want the stack", got, a.tb.pageW)
-			}
-			boxes := tbBoardCards(t, tt)
-			prev := float32(-1)
-			for i, b := range boxes {
-				if b.Y <= prev {
-					t.Errorf("column %d starts at y=%v, not under the section above it (y=%v)", i, b.Y, prev)
-				}
-				prev = b.Y
-				if b.X+b.W > float32(winW) {
-					t.Errorf("column %d ends at %v, past the %d window", i, b.X+b.W, winW)
-				}
-				if d := b.X - boxes[0].X; d > 0.6 || d < -0.6 {
-					t.Errorf("column %d starts at x=%v, not at the stack's %v", i, b.X, boxes[0].X)
-				}
-				if b.W > tbStackMaxW+0.6 {
-					t.Errorf("column %d is %v wide, past the %d a stacked section reads at", i, b.W, tbStackMaxW)
-				}
-				if b.W < 300 {
-					t.Errorf("column %d is %v wide, want the stacked section's full width", i, b.W)
-				}
-			}
-		})
+// A column the page cannot hold open is folded to a rail: the four are
+// still there, in a row, and a click on a rail opens that column — and,
+// where only one column fits, folds the one that was open.
+func TestTbFoldClickOpens(t *testing.T) {
+	// 700 wide, no panel: pageW 434, room for one column (the one that
+	// waits on you) and three rails.
+	a, tt := tbFitApp(t, 700, false)
+	if a.tb.plan.k != 1 {
+		t.Fatalf("%d columns open at pageW %v, want 1", a.tb.plan.k, a.tb.pageW)
+	}
+	_, open := tbColBoxes(t, tt)
+	if !open[tbColIndex(tbColNeeds)] {
+		t.Fatalf("the open column is %v, want the one that waits on you", open)
+	}
+	title := tbColTitles()[tbColIndex(tbColDone)]
+	rail, ok := tt.Find(tbRailLabel(title))
+	if !ok || rail.W <= 0 {
+		t.Fatalf("no %q rail; texts: %q", title, tt.Texts())
+	}
+	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tbFrames(tt)
+	if got, want := a.tb.plan.key, tbColDone; got != want {
+		t.Fatalf("after clicking the rail the open columns are %q, want %q", got, want)
+	}
+	_, open = tbColBoxes(t, tt)
+	if !open[tbColIndex(tbColDone)] || open[tbColIndex(tbColNeeds)] {
+		t.Fatalf("after the click the open columns are %v: want Done open and the one before it folded", open)
+	}
+	// Its card is on the board now, and the column it left says nothing.
+	if b := tbCardBox(tt, "Chat 2"); b.W < tbCardMinW-0.6 {
+		t.Errorf("the Done card is %v wide, want a card on the board", b.W)
+	}
+	// Two columns open (500 wide, sidebar aside): the rail clicked is the
+	// one that opens, and the board's own order fills the rest.
+	b, tt2 := tbFitApp(t, 500, false)
+	if b.tb.plan.k != 2 {
+		t.Fatalf("%d columns open at pageW %v, want 2", b.tb.plan.k, b.tb.pageW)
+	}
+	todo := tbColTitles()[tbColIndex(tbColTodo)]
+	r2, ok := tt2.Find(tbRailLabel(todo))
+	if !ok || r2.W <= 0 {
+		t.Fatalf("no %q rail; texts: %q", todo, tt2.Texts())
+	}
+	tt2.ClickAt(r2.X+r2.W/2, r2.Y+r2.H/2)
+	tbFrames(tt2)
+	if got, want := b.tb.plan.key, tbColTodo+","+tbColNeeds; got != want {
+		t.Fatalf("after clicking the To do rail the open columns are %q, want %q", got, want)
+	}
+}
+
+// A page with room for no column at all still holds the four rails, and a
+// click on one gives the panel back so the column can open: the rails are
+// the way in, never a dead end.
+func TestTbFoldClickWithNoRoom(t *testing.T) {
+	a, tt := tbFitApp(t, 700, true) // pageW 434, panel 260: four rails
+	if a.tb.sel == "" {
+		t.Fatal("the panel is not open")
+	}
+	if a.tb.plan.k != 0 {
+		t.Fatalf("%d columns open at avail %v, want none", a.tb.plan.k, a.tb.pageW-a.tb.paneW)
+	}
+	title := tbColTitles()[tbColIndex(tbColTodo)]
+	rail, ok := tt.Find(tbRailLabel(title))
+	if !ok || rail.W <= 0 {
+		t.Fatalf("no %q rail beside the panel; texts: %q", title, tt.Texts())
+	}
+	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tbFrames(tt)
+	if a.tb.sel != "" {
+		t.Fatalf("the click left the panel open on %q", a.tb.sel)
+	}
+	if a.tb.plan.k != 1 || a.tb.plan.key != tbColTodo {
+		t.Fatalf("after the click %d columns are open (%q), want To do alone", a.tb.plan.k, a.tb.plan.key)
+	}
+	_, open := tbColBoxes(t, tt)
+	if !open[tbColIndex(tbColTodo)] {
+		t.Fatalf("the open column is %v, want To do", open)
+	}
+}
+
+// The columns the person opened are the board's own, kept across a widening
+// and a narrowing, and across leaving the board and coming back — and
+// written nowhere: another window starts from the board's own order.
+func TestTbFoldOpenIsKept(t *testing.T) {
+	a, tt := tbFitApp(t, 700, false) // pageW 434: one column open
+	todo := tbColTitles()[tbColIndex(tbColTodo)]
+	rail, ok := tt.Find(tbRailLabel(todo))
+	if !ok || rail.W <= 0 {
+		t.Fatalf("no %q rail; texts: %q", todo, tt.Texts())
+	}
+	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tbFrames(tt)
+	if got := a.tb.plan.key; got != tbColTodo {
+		t.Fatalf("the open column is %q, want %q", got, tbColTodo)
+	}
+	// Wide enough for all four: everything opens.
+	tt.SetSize(1440, 800)
+	tbFrames(tt)
+	if a.tb.plan.k != tbNumCols {
+		t.Fatalf("%d columns open at pageW %v, want all four", a.tb.plan.k, a.tb.pageW)
+	}
+	// Narrow again: the column the person opened is the one that is open.
+	tt.SetSize(700, 800)
+	tbFrames(tt)
+	if got := a.tb.plan.key; got != tbColTodo {
+		t.Fatalf("narrow again, the open column is %q, want %q", got, tbColTodo)
+	}
+	// Off the board and back: the board keeps what was asked of it.
+	a.navigate("")
+	tbFrames(tt)
+	a.navigate(tbRoute)
+	tbFrames(tt)
+	if got := a.tb.plan.key; got != tbColTodo {
+		t.Fatalf("back on the board the open column is %q, want %q", got, tbColTodo)
+	}
+	// And another window knows nothing of it: the set is the window's own,
+	// not the app's.
+	b, _ := tbApp(t, 2)
+	if len(b.tb.open) != 0 {
+		t.Fatalf("a fresh window starts with %v asked for", b.tb.open)
 	}
 }
