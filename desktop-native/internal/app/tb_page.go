@@ -37,15 +37,19 @@ const (
 )
 
 const (
-	tbColMinW  = 260 // a column's narrowest; below that the columns scroll sideways
+	// tbColMinW is a column's readable narrowest. The four columns never
+	// overflow the page — they share its width and shrink past this when
+	// they must — but the panel beside them gives way until the four hold
+	// it (tbColsMinW), so a window with room for four readable columns
+	// keeps them readable.
+	tbColMinW  = 150
 	tbColGap   = 10
 	tbPadX     = 14
 	tbCardGap  = 6
-	tbHeadH    = 39  // the page's strip, as bdHeader's
-	tbColHeadH = 34  // a column's title row
-	tbScrollW  = 830 // narrower than this the columns scroll sideways (bdColumns' rule)
-	tbStackW   = 560 // narrower than this, one column of sections
-	tbMaxDone  = 40  // cards in Done before the rest is one line
+	tbHeadH    = 39   // the page's strip, as bdHeader's
+	tbColHeadH = 34   // a column's title row
+	tbStackW   = 560  // narrower than this, one column of sections
+	tbMaxDone  = 40   // cards in Done before the rest is one line
 	tbBusyHold = 400 * time.Millisecond
 	tbFlash    = 300 * time.Millisecond // a dropped card's own light, when the drop kept it elsewhere
 
@@ -55,12 +59,16 @@ const (
 	tbSwitchRowH = 26
 )
 
+// tbColsMinW is the width the four columns ask for: four at their readable
+// narrowest, the gaps between them and the page's own padding. The panel
+// takes no more than what is left of the page over this.
+const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX
+
 // The panel's width, as the Team page's private pane keeps its own.
 const (
 	tbPaneKey      = "alma.board.panelWidth"
 	tbPaneDefaultW = 420
 	tbPaneMinW     = 320 * 0.8125
-	tbPaneColsMinW = 360 * 0.8125 // the columns keep at least this beside the panel
 )
 
 // tbState is the board's own state: the header's search, the card whose
@@ -135,13 +143,11 @@ func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols
 		return
 	}
 	ui.Row(c.Key("tb-body")).Grow(1).MinHeight(0).FillWidth().AlignItems(ui.Stretch).Children(func() {
-		colsW := pageW
-		if a.tb.sel != "" {
-			colsW -= a.tbPaneW(pageW)
-		}
+		// The columns take whatever the panel leaves: the row shares it
+		// out (tbBoard), so they never need the width worked out here.
 		wrap := ui.Column(c.Key("tb-cols-wrap")).Grow(1).MinWidth(0).MinHeight(0)
 		wrap.Children(func() {
-			a.tbBoard(c, p, colsW, cols, now)
+			a.tbBoard(c, p, pageW, cols, now)
 		})
 		// A click on the board's own ground closes the panel: the cards and
 		// the columns' own controls are inside this, and take their own.

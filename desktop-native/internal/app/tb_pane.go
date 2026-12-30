@@ -42,10 +42,11 @@ func (a *App) tbPaneWidth() float32 {
 }
 
 // tbPaneW is the panel's width in this page: the saved one, kept between
-// its own narrowest and what leaves the columns room to stand.
+// its own narrowest and what leaves the four columns room to stand at their
+// readable narrowest (tbColsMinW).
 func (a *App) tbPaneW(pageW float32) float32 {
 	pn := &a.tb.pane
-	maxW := max(tbPaneMinW, pageW-tbPaneColsMinW)
+	maxW := max(tbPaneMinW, pageW-tbColsMinW)
 	w := min(maxW, max(tbPaneMinW, a.tbPaneWidth()))
 	if pn.resizing {
 		w = min(maxW, max(tbPaneMinW, pn.dragFrom-pn.dragAcc))

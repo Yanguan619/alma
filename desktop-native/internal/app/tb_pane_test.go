@@ -191,7 +191,7 @@ func TestTbPaneBlankClickCloses(t *testing.T) {
 }
 
 // The panel's own width is remembered, between its narrowest and what
-// leaves the columns room to stand.
+// leaves the four columns room to stand.
 func TestTbPaneWidth(t *testing.T) {
 	a, _ := tbPaneApp(t)
 	if got := a.tbPaneW(1440); got != tbPaneDefaultW {
@@ -202,14 +202,15 @@ func TestTbPaneWidth(t *testing.T) {
 	if got := a.tbPaneW(1440); got != 500 {
 		t.Fatalf("the saved width reads %v, want 500", got)
 	}
-	// A window with no room for it: the columns keep tbPaneColsMinW.
+	// A page with no room for it: the columns keep tbColsMinW.
 	artPrefSet(tbPaneKey, 800.0)
 	a.tb.pane.width = 0
-	if got := a.tbPaneW(900); got != 900-tbPaneColsMinW {
-		t.Fatalf("in a 900 window the panel is %v, want %v", got, 900-tbPaneColsMinW)
+	if got := a.tbPaneW(tbColsMinW + 400); got != 400 {
+		t.Fatalf("beside tbColsMinW the panel is %v, want 400", got)
 	}
-	// And it never goes under its own narrowest.
-	if got := a.tbPaneW(700); got < tbPaneMinW {
-		t.Fatalf("the panel is %v wide, under its narrowest", got)
+	// And it never goes under its own narrowest, even when the columns have
+	// less than they ask for: they shrink rather than push the panel out.
+	if got := a.tbPaneW(700); got != tbPaneMinW {
+		t.Fatalf("the panel is %v wide, want its narrowest %v", got, tbPaneMinW)
 	}
 }

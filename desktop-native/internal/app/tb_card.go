@@ -12,43 +12,45 @@ import (
 
 // The board's drawing: the columns side by side, and a card for each chat.
 
-// tbBoard lays the four columns out, sharing the width; sideways once they
-// reach their narrowest, and one above the other in a narrow window.
-func (a *App) tbBoard(c *ui.Context, p *theme.Palette, colsW float32, cols tbCols, now time.Time) {
+// tbBoard lays the four columns out across the page: the row shares its
+// width between them, so all four stay on screen whatever the panel beside
+// them takes (a column is never wider than its share, and nothing scrolls
+// sideways). Only a window too narrow for four columns of anything stacks
+// them, one section above the other.
+func (a *App) tbBoard(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols, now time.Time) {
 	defs := a.tbColDefs(&cols)
-	if colsW > 0 && colsW < tbStackW {
+	if pageW > 0 && pageW < tbStackW {
 		ui.Scroll(c.Key("tb-stack")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			ui.Column(c.Key("tb-stack-in")).FillWidth().Gap(14).Padding(2, tbPadX, 14, tbPadX).Children(func() {
 				for i := range defs {
-					a.tbColumn(c, p, &defs[i], cols.manual, 0, now) // 0: full width, stacked
+					a.tbColumn(c, p, &defs[i], cols.manual, false, now) // false: full width, stacked
 				}
 			})
 		})
 		return
 	}
-	w := float32(tbColMinW)
-	if colsW > 0 {
-		w = max(w, (colsW-2*tbPadX-3*tbColGap)/4)
-	}
-	ui.ScrollHorizontal(c.Key("tb-cols")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		ui.Row(c.Key("tb-cols-in")).FillHeight().Gap(tbColGap).Padding(2, tbPadX, 14, tbPadX).AlignItems(ui.Stretch).Children(func() {
-			for i := range defs {
-				a.tbColumn(c, p, &defs[i], cols.manual, w, now)
-			}
-		})
+	ui.Row(c.Key("tb-cols")).Grow(1).MinHeight(0).FillWidth().Gap(tbColGap).Padding(2, tbPadX, 14, tbPadX).
+		AlignItems(ui.Stretch).Children(func() {
+		for i := range defs {
+			a.tbColumn(c, p, &defs[i], cols.manual, true, now)
+		}
 	})
 }
 
 // tbColumn is one column: its title, count and what the column does, then
-// its cards in their own scroll, and the whole column as a drop target. A
-// width of 0 stacks it full width instead (the narrow window), where the
-// page's scroll already carries it.
-func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[string]bool, w float32, now time.Time) {
-	el := ui.Column(c.Key("tb-col:"+col.key)).Shrink(0).MinHeight(0).Radius(10).Padding(0, 6, 6, 6)
-	if w > 0 {
-		el.Width(w)
+// its cards in their own scroll, and the whole column as a drop target.
+// share: the column takes an equal share of the row (the board beside its
+// panel); otherwise it is a full-width section of the stacked page, where
+// the page's own scroll already carries it.
+func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[string]bool, share bool, now time.Time) {
+	el := ui.Column(c.Key("tb-col:"+col.key)).MinHeight(0).Radius(10).Padding(0, 6, 6, 6)
+	if share {
+		// MinWidth(0): a column gives way to its share of the row rather
+		// than holding its content's width and pushing the next column off
+		// the page; the cards ellipsize instead.
+		el.Grow(1).Shrink(1).MinWidth(0)
 	} else {
-		el.FillWidth()
+		el.FillWidth().Shrink(0)
 	}
 	bg := p.Foreground.Alpha(0.028)
 	if p.Dark {
@@ -82,7 +84,7 @@ func (a *App) tbColumn(c *ui.Context, p *theme.Palette, col *tbCol, manual map[s
 				}
 			})
 		}
-		if w > 0 {
+		if share {
 			ui.Scroll(c.Key("tb-cards-scroll")).Grow(1).MinHeight(0).FillWidth().Children(body)
 			return
 		}

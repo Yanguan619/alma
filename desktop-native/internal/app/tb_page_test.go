@@ -434,3 +434,132 @@ func TestTbToggleOnlyInSimple(t *testing.T) {
 		t.Fatal("the board switch shows in the project sidebar")
 	}
 }
+
+// tbCardBox is the box of a chat's card on the board: the widest of the
+// boxes showing its title that are taller than a line — the card itself,
+// not the title inside it, the sidebar's row (30 high) or the panel's own
+// header.
+func tbCardBox(tt *ui.Tester, title string) ui.Rect {
+	var best ui.Rect
+	for _, r := range tt.FindAll(title) {
+		if r.H > 40 && r.W > best.W {
+			best = r
+		}
+	}
+	return best
+}
+
+// tbFitApp is a board with one chat in each column (to do, in progress,
+// waiting on you, done) in a window winW wide, with the panel open on the
+// waiting chat when pane.
+func tbFitApp(t *testing.T, winW int, pane bool) (*App, *ui.Tester) {
+	t.Helper()
+	a, tt := tbApp(t, 4)
+	tt.SetSize(winW, 800)
+	a.threads[0].Metadata = json.RawMessage(`{"gtdStatus":"todo"}`)
+	a.threads[1].Metadata = json.RawMessage(`{"gtdStatus":"in_progress"}`)
+	a.threads[2].Metadata = json.RawMessage(`{"gtdStatus":"done"}`)
+	a.unread = map[string]bool{"c3": true}
+	a.sbTouch()
+	a.navigate(tbRoute)
+	tbFrames(tt)
+	if pane {
+		a.tbPick("c3", tbColNeeds, false)
+		tbFrames(tt)
+	}
+	return a, tt
+}
+
+// tbBoardCards is the four columns' cards, in the columns' order: to do,
+// in progress, waiting on you, done.
+func tbBoardCards(t *testing.T, tt *ui.Tester) []ui.Rect {
+	t.Helper()
+	out := make([]ui.Rect, 4)
+	for i, title := range []string{"Chat 0", "Chat 1", "Chat 3", "Chat 2"} {
+		out[i] = tbCardBox(tt, title)
+		if out[i].W <= 0 || out[i].H <= 0 {
+			t.Fatalf("no card for %s on the board; texts: %q", title, tt.Texts())
+		}
+	}
+	return out
+}
+
+// The four columns share the page: they give way to the panel beside them
+// and to a narrower window, and all four stay on screen — no column is
+// pushed past the page to be scrolled to.
+func TestTbColumnsFitPage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		winW int
+		pane bool
+	}{
+		{"1440 with the panel open", 1440, true},
+		{"1440 alone", 1440, false},
+		{"1280 with the panel open", 1280, true},
+		{"1024 with the panel open", 1024, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := tbFitApp(t, tc.winW, tc.pane)
+			boxes := tbBoardCards(t, tt)
+			// Equal shares: the row hands every column the same width.
+			for i, b := range boxes {
+				if d := b.W - boxes[0].W; d > 0.6 || d < -0.6 {
+					t.Errorf("column %d is %v wide, column 0 is %v: the columns are not equal", i, b.W, boxes[0].W)
+				}
+			}
+			// The page's own edges: the first card sits inside the
+			// column's padding and the page's; the page runs to the
+			// window's right edge, less the panel.
+			pageL := boxes[0].X - 6 - tbPadX
+			pageW := float32(tc.winW) - pageL
+			paneW := float32(0)
+			if tc.pane {
+				paneW = a.tbPaneW(pageW)
+			}
+			pageR := float32(tc.winW) - paneW
+			right := float32(0)
+			for _, b := range boxes {
+				right = max(right, b.X+b.W)
+			}
+			colsR := right + 6 + tbPadX // the column's padding, then the page's
+			if colsR > pageR+0.6 {
+				t.Errorf("the columns end at %v, past the %v the page leaves them (window %d, panel %v): a column is off the page",
+					colsR, pageR, tc.winW, paneW)
+			}
+			if colsR < pageR-1 {
+				t.Errorf("the columns end at %v, leaving %v of the page unused", colsR, pageR-colsR)
+			}
+			if boxes[0].W < 60 {
+				t.Errorf("a column is only %v wide in a %d window", boxes[0].W, tc.winW)
+			}
+		})
+	}
+}
+
+// A window too narrow for four columns stacks them, full width, one section
+// above the other: the board still shows every column, it just does not put
+// them side by side, and it never scrolls sideways.
+func TestTbColumnsStack(t *testing.T) {
+	a, tt := tbFitApp(t, 500, false)
+	if a.tb.sel != "" {
+		t.Fatalf("the panel is open on %q", a.tb.sel)
+	}
+	boxes := tbBoardCards(t, tt)
+	prev := float32(-1)
+	for i, b := range boxes {
+		if b.Y <= prev {
+			t.Errorf("column %d starts at y=%v, not under the section above it (y=%v)", i, b.Y, prev)
+		}
+		prev = b.Y
+		if b.X+b.W > 500 {
+			t.Errorf("column %d ends at %v, past the 500 window", i, b.X+b.W)
+		}
+		if d := b.X - boxes[0].X; d > 0.6 || d < -0.6 {
+			t.Errorf("column %d starts at x=%v, not at the page's %v", i, b.X, boxes[0].X)
+		}
+		if b.W < 300 {
+			t.Errorf("column %d is %v wide, want the stacked section's full width", i, b.W)
+		}
+	}
+}
+
