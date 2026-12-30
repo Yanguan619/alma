@@ -496,7 +496,6 @@ func TestTbColumnsFitPage(t *testing.T) {
 		{"1440 with the panel open", 1440, true},
 		{"1440 alone", 1440, false},
 		{"1280 with the panel open", 1280, true},
-		{"1024 with the panel open", 1024, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, tt := tbFitApp(t, tc.winW, tc.pane)
@@ -510,7 +509,7 @@ func TestTbColumnsFitPage(t *testing.T) {
 			// The page's own edges: the first card sits inside the
 			// column's padding and the page's; the page runs to the
 			// window's right edge, less the panel.
-			pageL := boxes[0].X - 6 - tbPadX
+			pageL := boxes[0].X - tbColPadX - tbPadX
 			pageW := float32(tc.winW) - pageL
 			paneW := float32(0)
 			if tc.pane {
@@ -521,7 +520,7 @@ func TestTbColumnsFitPage(t *testing.T) {
 			for _, b := range boxes {
 				right = max(right, b.X+b.W)
 			}
-			colsR := right + 6 + tbPadX // the column's padding, then the page's
+			colsR := right + tbColPadX + tbPadX // the column's padding, then the page's
 			if colsR > pageR+0.6 {
 				t.Errorf("the columns end at %v, past the %v the page leaves them (window %d, panel %v): a column is off the page",
 					colsR, pageR, tc.winW, paneW)
@@ -529,37 +528,48 @@ func TestTbColumnsFitPage(t *testing.T) {
 			if colsR < pageR-1 {
 				t.Errorf("the columns end at %v, leaving %v of the page unused", colsR, pageR-colsR)
 			}
-			if boxes[0].W < 60 {
-				t.Errorf("a column is only %v wide in a %d window", boxes[0].W, tc.winW)
+			if tbColW(boxes[0]) < tbColMinW-0.6 {
+				t.Errorf("a column is only %v wide in a %d window", tbColW(boxes[0]), tc.winW)
 			}
 		})
 	}
 }
 
-// A window too narrow for four columns stacks them, full width, one section
-// above the other: the board still shows every column, it just does not put
-// them side by side, and it never scrolls sideways.
+// A window too narrow for four columns stacks them, one section above the
+// other, centred and no wider than tbStackMaxW: the board still shows every
+// column, it just does not put them side by side, and it never scrolls
+// sideways.
 func TestTbColumnsStack(t *testing.T) {
-	a, tt := tbFitApp(t, 500, false)
-	if a.tb.sel != "" {
-		t.Fatalf("the panel is open on %q", a.tb.sel)
-	}
-	boxes := tbBoardCards(t, tt)
-	prev := float32(-1)
-	for i, b := range boxes {
-		if b.Y <= prev {
-			t.Errorf("column %d starts at y=%v, not under the section above it (y=%v)", i, b.Y, prev)
-		}
-		prev = b.Y
-		if b.X+b.W > 500 {
-			t.Errorf("column %d ends at %v, past the 500 window", i, b.X+b.W)
-		}
-		if d := b.X - boxes[0].X; d > 0.6 || d < -0.6 {
-			t.Errorf("column %d starts at x=%v, not at the page's %v", i, b.X, boxes[0].X)
-		}
-		if b.W < 300 {
-			t.Errorf("column %d is %v wide, want the stacked section's full width", i, b.W)
-		}
+	for _, winW := range []int{500, 700} {
+		t.Run(fmt.Sprint(winW), func(t *testing.T) {
+			a, tt := tbFitApp(t, winW, false)
+			if a.tb.sel != "" {
+				t.Fatalf("the panel is open on %q", a.tb.sel)
+			}
+			if got := a.tbLayout(a.tb.pageW); got != tbLayoutStack {
+				t.Fatalf("mode %d at pageW %v, want the stack", got, a.tb.pageW)
+			}
+			boxes := tbBoardCards(t, tt)
+			prev := float32(-1)
+			for i, b := range boxes {
+				if b.Y <= prev {
+					t.Errorf("column %d starts at y=%v, not under the section above it (y=%v)", i, b.Y, prev)
+				}
+				prev = b.Y
+				if b.X+b.W > float32(winW) {
+					t.Errorf("column %d ends at %v, past the %d window", i, b.X+b.W, winW)
+				}
+				if d := b.X - boxes[0].X; d > 0.6 || d < -0.6 {
+					t.Errorf("column %d starts at x=%v, not at the stack's %v", i, b.X, boxes[0].X)
+				}
+				if b.W > tbStackMaxW+0.6 {
+					t.Errorf("column %d is %v wide, past the %d a stacked section reads at", i, b.W, tbStackMaxW)
+				}
+				if b.W < 300 {
+					t.Errorf("column %d is %v wide, want the stacked section's full width", i, b.W)
+				}
+			}
+		})
 	}
 }
 
