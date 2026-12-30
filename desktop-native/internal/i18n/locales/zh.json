@@ -7430,8 +7430,7 @@
                 "close": "关闭",
                 "back": "看板",
                 "running": "正在运行",
-                "failed": "回复失败",
-                "subagents": "{{count}} 个子代理"
+                "failed": "回复失败"
             }
         }
     },

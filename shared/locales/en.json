@@ -7439,8 +7439,8 @@
             },
             "pinned": "Read, still waiting on you · leaves when the panel closes",
             "wait": {
-                "approvals": "Waiting for approval · {{count}}",
-                "questions": "Waiting for your answer · {{count}}"
+                "approvals": "Approval · {{count}}",
+                "questions": "Answer · {{count}}"
             },
             "toast": {
                 "needs": "This column fills by itself with the chats that wait on you — answer or approve in the board and they leave"
@@ -7454,8 +7454,7 @@
                 "close": "Close",
                 "back": "Board",
                 "running": "Running",
-                "failed": "The reply failed",
-                "subagents": "{{count}} subagents"
+                "failed": "The reply failed"
             }
         }
     },

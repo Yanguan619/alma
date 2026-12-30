@@ -14,6 +14,10 @@ import (
 // chat view state, and a.current put back before the frame goes on, so the
 // sidebar and the dock beside it never see another chat open.
 
+// tbPaneTitleMinW is the narrowest the panel's title is squeezed to: the
+// status chip gives way first (tbPaneHeader).
+const tbPaneTitleMinW = 60
+
 // tbPane is the panel: the chat it shows, its width, its own chat view
 // state and its own list state.
 type tbPane struct {
@@ -119,9 +123,10 @@ func (a *App) tbPaneFull(c *ui.Context, p *theme.Palette, id string) {
 	})
 }
 
-// tbPaneHeader is the panel's strip: the chat's name, what it is doing, the
-// subagents it runs, and the three ways out — the full chat, its menu, and
-// closing the panel.
+// tbPaneHeader is the panel's strip: the chat's name, what it is doing, and
+// the three ways out — the full chat, its menu, and closing the panel. The
+// name keeps tbPaneTitleMinW whatever the panel's width; the status chip
+// gives way before it does.
 func (a *App) tbPaneHeader(c *ui.Context, p *theme.Palette, id string) {
 	T := i18n.T
 	t := a.threadByID(id)
@@ -131,12 +136,8 @@ func (a *App) tbPaneHeader(c *ui.Context, p *theme.Palette, id string) {
 	}
 	ui.Row(c.Key("tb-pane-head")).Height(35.75).Shrink(0).AlignItems(ui.Center).Gap(6.5).Padding(0, 9.75, 0, 16.25).Children(func() {
 		ui.Text(c, title).FontSize(textSm).LineHeight(lhSm).FontWeight(500).TextColor(p.Foreground).
-			Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…").TextAlign(ui.Start)
+			Grow(1).Shrink(1).MinWidth(tbPaneTitleMinW).MaxLines(1).Ellipsis("…").TextAlign(ui.Start)
 		a.tbPaneStatus(c, p, id)
-		if n := a.tbSubCount(id); n > 0 {
-			ui.Text(c, T("threads.board.pane.subagents", "{{count}} subagents", "count", n)).
-				Shrink(0).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).NoWrap()
-		}
 		g := ghostIcon{w: 22, radius: 6, icon: 12.5, fg: p.MutedForeground, hoverFg: p.Foreground}
 		if g.build(c.Key("tb-pane-open"), p, cvciArrowUpRight, T("threads.board.pane.openFull", "Open the full chat")).Clicked() {
 			a.navigate(id) // the one way out of the board into the chat
@@ -177,9 +178,10 @@ func (a *App) tbPaneStatus(c *ui.Context, p *theme.Palette, id string) {
 	if text == "" {
 		return
 	}
-	ui.Row(c).Shrink(0).Height(18).Padding(0, 6.5).Radius(9).Background(p.Foreground.Alpha(.05)).
+	ui.Row(c).Shrink(1).MinWidth(0).Height(18).Padding(0, 6.5).Radius(9).Background(p.Foreground.Alpha(.05)).
 		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, text).FontSize(textXs).LineHeight(lhXs).TextColor(ink).NoWrap()
+		ui.Text(c, text).MinWidth(0).Shrink(1).FontSize(textXs).LineHeight(lhXs).TextColor(ink).
+			MaxLines(1).Ellipsis("…")
 	})
 }
 

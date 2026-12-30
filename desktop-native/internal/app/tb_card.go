@@ -15,16 +15,21 @@ import (
 // tbBoard lays the four columns out across the page: the row shares its
 // width between them, so all four stay on screen whatever the panel beside
 // them takes (a column is never wider than its share, and nothing scrolls
-// sideways). Only a window too narrow for four columns of anything stacks
-// them, one section above the other.
-func (a *App) tbBoard(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols, now time.Time) {
+// sideways). Where the page cannot hold four columns at tbColMinW the board
+// stacks them instead, one section above the other (tbLayout).
+func (a *App) tbBoard(c *ui.Context, p *theme.Palette, pageW float32, lay tbLayout, cols tbCols, now time.Time) {
 	defs := a.tbColDefs(&cols)
-	if pageW > 0 && pageW < tbStackW {
+	if lay == tbLayoutStack {
+		// A stacked section is one column of the board, no wider than a
+		// card should be read across, centred in what the page has.
+		w := min(pageW-2*tbPadX, float32(tbStackMaxW))
 		ui.Scroll(c.Key("tb-stack")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			ui.Column(c.Key("tb-stack-in")).FillWidth().Gap(14).Padding(2, tbPadX, 14, tbPadX).Children(func() {
-				for i := range defs {
-					a.tbColumn(c, p, &defs[i], cols.manual, false, now) // false: full width, stacked
-				}
+			ui.Column(c.Key("tb-stack-in")).FillWidth().AlignItems(ui.Center).Padding(2, tbPadX, 14, tbPadX).Children(func() {
+				ui.Column(c.Key("tb-stack-secs")).Width(w).Shrink(0).Gap(14).Children(func() {
+					for i := range defs {
+						a.tbColumn(c, p, &defs[i], cols.manual, false, now) // false: one section of the stack
+					}
+				})
 			})
 		})
 		return
@@ -103,8 +108,9 @@ func (a *App) tbColumnHead(c *ui.Context, p *theme.Palette, col *tbCol) {
 		case col.dot && len(col.rows) > 0:
 			ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(hdsOrange500)
 		}
-		ui.Text(c, col.title).FontSize(textSm).LineHeight(lhSm).FontWeight(600).TextColor(p.Foreground.Alpha(.85)).NoWrap()
-		ui.Text(c, tbCount(len(col.rows))).FontSize(textXs).LineHeight(lhXs).FontFeatures("tnum").
+		ui.Text(c, col.title).Shrink(1).MinWidth(0).FontSize(textSm).LineHeight(lhSm).FontWeight(600).
+			TextColor(p.Foreground.Alpha(.85)).MaxLines(1).Ellipsis("…")
+		ui.Text(c, tbCount(len(col.rows))).Shrink(0).FontSize(textXs).LineHeight(lhXs).FontFeatures("tnum").
 			TextColor(p.MutedForeground).NoWrap()
 	})
 }
@@ -124,6 +130,7 @@ func (a *App) tbCard(c *ui.Context, p *theme.Palette, t *api.Thread, col string,
 	if !held {
 		a.w8ThreadDrag(b, id, title) // to the panel's side, or to a composer
 	}
+	a.tbCardMove(b, id)
 	bg, edge := p.Background, p.Border.Alpha(.8)
 	if p.Dark {
 		bg, edge = p.Foreground.Alpha(.06), p.Foreground.Alpha(.07)
@@ -217,6 +224,31 @@ func (a *App) tbCard(c *ui.Context, p *theme.Palette, t *api.Thread, col string,
 		a.tbPick(id, col, manual)
 	}
 }
+
+// tbCardMove is a card's own move between columns: bd_page.go's card
+// transition, matched by chat id so a card that changed column is carried
+// from where it was to where it is.
+//
+// It is not started while the card is being dragged (the pointer is carrying
+// it), while the panel's divider is being dragged (every card would fly with
+// it), or on the frame the layout mode changed (four columns becoming a
+// stack would fly the whole board across the page).
+func (a *App) tbCardMove(b ui.Element, id string) bool {
+	if b.Dragging() || a.tb.pane.resizing || a.tb.layout != a.tb.layoutPrev {
+		return false
+	}
+	b.Transition(ui.ElementTransition{Duration: bdMoveDur, Ease: bdEaseInOut, Position: true, Match: tbCardMatch{id},
+		Enter: &ui.Motion{Opacity: 0, Scale: .97}, Exit: &ui.Motion{Opacity: 0, Scale: .97}})
+	if a.tb.moved == nil {
+		a.tb.moved = map[string]bool{}
+	}
+	a.tb.moved[id] = true
+	return true
+}
+
+// tbCardMatch is the board's own match for a card's move (bdCardMatch is
+// Boards': the two boards keep their cards apart).
+type tbCardMatch struct{ id string }
 
 // tbMarks is the chat's marks before its title, as a sidebar row shows
 // them: a favourite's star, an incognito chat's eye. A routine's run is not

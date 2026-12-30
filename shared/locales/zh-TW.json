@@ -7368,8 +7368,7 @@
                 "close": "關閉",
                 "back": "看板",
                 "running": "正在執行",
-                "failed": "回覆失敗",
-                "subagents": "{{count}} 個子代理"
+                "failed": "回覆失敗"
             }
         }
     },

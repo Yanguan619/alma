@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo/ui"
 
@@ -37,21 +38,19 @@ const (
 )
 
 const (
-	// tbColMinW is a column's readable narrowest. The four columns never
-	// overflow the page — they share its width and shrink past this when
-	// they must — but the panel beside them gives way until the four hold
-	// it (tbColsMinW), so a window with room for four readable columns
-	// keeps them readable.
-	tbColMinW  = 150
-	tbColGap   = 10
-	tbPadX     = 14
-	tbCardGap  = 6
-	tbHeadH    = 39   // the page's strip, as bdHeader's
-	tbColHeadH = 34   // a column's title row
-	tbStackW   = 560  // narrower than this, one column of sections
-	tbMaxDone  = 40   // cards in Done before the rest is one line
-	tbBusyHold = 400 * time.Millisecond
-	tbFlash    = 300 * time.Millisecond // a dropped card's own light, when the drop kept it elsewhere
+	// tbColMinW is a column's readable narrowest, and a floor: the board
+	// never draws a narrower column. Where four of them do not fit the page
+	// they are not squeezed — the page switches to another mode (tbLayout).
+	tbColMinW   = 150
+	tbColGap    = 10
+	tbPadX      = 14
+	tbCardGap   = 6
+	tbHeadH     = 39  // the page's strip, as bdHeader's
+	tbColHeadH  = 34  // a column's title row
+	tbStackMaxW = 560 // a stacked section's widest; it is centred past this
+	tbMaxDone   = 40  // cards in Done before the rest is one line
+	tbBusyHold  = 400 * time.Millisecond
+	tbFlash     = 300 * time.Millisecond // a dropped card's own light, when the drop kept it elsewhere
 
 	// tbSwitchRowH is the room the sidebar gives the switch's row, under
 	// the Alma/Herdr toggle: the row the computer pill used to end before
@@ -60,16 +59,57 @@ const (
 )
 
 // tbColsMinW is the width the four columns ask for: four at their readable
-// narrowest, the gaps between them and the page's own padding. The panel
-// takes no more than what is left of the page over this.
-const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX
+// narrowest, the gaps between them and the page's own padding.
+const tbColsMinW = 4*tbColMinW + 3*tbColGap + 2*tbPadX // 658
 
 // The panel's width, as the Team page's private pane keeps its own.
 const (
 	tbPaneKey      = "alma.board.panelWidth"
 	tbPaneDefaultW = 420
-	tbPaneMinW     = 320 * 0.8125
+	tbPaneMinW     = 260
 )
+
+// tbColsBesideW is the page width from which the panel stands beside the
+// four columns: the columns' own room plus the panel's narrowest. Below it
+// the panel replaces the columns instead of squeezing them under their
+// readable width.
+const tbColsBesideW = tbColsMinW + tbPaneMinW // 918
+
+// tbLayout is how the board fills the page it has (pageW: the main area,
+// the sidebar already off it). It is the one place that decides, so the page
+// and the tests read the same rule:
+//
+//	board    four columns across the page, no panel
+//	beside   four columns sharing what the panel leaves, each at least tbColMinW
+//	replace  the panel takes the page; the columns are not drawn at all
+//	stack    no panel and no room for four columns: one full-width section each
+//
+// A card on screen is therefore always either at least tbColMinW wide, or in
+// a stacked section of at most tbStackMaxW: there is no width in between,
+// and nothing scrolls sideways.
+type tbLayout int
+
+const (
+	tbLayoutBoard tbLayout = iota
+	tbLayoutBeside
+	tbLayoutReplace
+	tbLayoutStack
+)
+
+// tbLayout is the board's mode for a page pageW wide, with or without a chat
+// open in the panel (a.tb.sel).
+func (a *App) tbLayout(pageW float32) tbLayout {
+	if a.tb.sel != "" {
+		if pageW >= tbColsBesideW {
+			return tbLayoutBeside
+		}
+		return tbLayoutReplace
+	}
+	if pageW >= tbColsMinW {
+		return tbLayoutBoard
+	}
+	return tbLayoutStack
+}
 
 // tbState is the board's own state: the header's search, the card whose
 // conversation is open in the panel and where it was when it opened, and
@@ -85,12 +125,34 @@ type tbState struct {
 	pinnedManual        bool
 	readFor             string // the chat the panel last marked read
 
+	// pageW is the page's width as last laid out: the first frame of a page
+	// has no bounds yet, and the mode must not flip for it.
+	pageW float32
+	// layout is this frame's mode, layoutPrev the frame before's: the cards
+	// move between columns with an animation, but not on the frame the mode
+	// itself changed (that would fly the whole board).
+	layout, layoutPrev tbLayout
+
+	// cols is the columns as last read (tbColumns): they are read again when
+	// something they are read from changed, not every frame.
+	cols tbColsCache
+
+	// waitIdx is every chat's waiting approvals and questions, built once a
+	// frame (tbWaitsIndex).
+	waitIdx    map[string][2]int
+	waitKey    tbWaitKey
+	waitBuilds int
+
 	// busyAt is when each chat was last seen running (tbBusy).
 	busyAt map[string]time.Time
 
 	// flash is the light a card gives just after a drop that kept it in its
 	// column anyway (a running chat put in To do), by chat id.
 	flash map[string]time.Time
+
+	// moved is the cards that took the board's move this frame (tbCardMove),
+	// by chat id: what the tests read to see that a move was not started.
+	moved map[string]bool
 
 	pane tbPane
 
@@ -117,11 +179,26 @@ type tbCol struct {
 func (a *App) tbPage(c *ui.Context, p *theme.Palette) {
 	root := ui.Column(c.Key("tb-page")).Grow(1).MinHeight(0).FillWidth()
 	now := c.Now()
+	clear(a.tb.moved)
 	rows := a.tbRows()
 	cols := a.tbColumns(rows, now)
+	if h := a.tb.cols.hold; !h.IsZero() {
+		// A chat that stopped running keeps its card in progress for
+		// tbBusyHold; the cached columns are read again when that ends, and
+		// the page has to be awake for it.
+		if d := h.Sub(now); d > 0 {
+			c.After(d)
+		}
+	}
 	root.Children(func() {
 		pageW := root.LayoutBounds().W
-		a.tbHeader(c, p, cols.archived, pageW > 0 && pageW < tbStackW)
+		if pageW <= 0 {
+			pageW = a.tb.pageW // the first frame: the page has no bounds yet
+		}
+		a.tb.pageW = pageW
+		lay := a.tbLayout(pageW)
+		a.tb.layoutPrev, a.tb.layout = a.tb.layout, lay
+		a.tbHeader(c, p, cols.archived, pageW)
 		switch {
 		case !a.threadsReady:
 			ui.Column(c.Key("tb-wait")).Grow(1).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -130,16 +207,16 @@ func (a *App) tbPage(c *ui.Context, p *theme.Palette) {
 		case len(a.sbVisible()) == 0:
 			a.tbEmpty(c, p)
 		default:
-			a.tbBody(c, p, pageW, cols, now)
+			a.tbBody(c, p, pageW, lay, cols, now)
 		}
 	})
 }
 
 // tbBody is the page under its header: the columns, and the open chat's
-// panel beside them (over them in a narrow window).
-func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols, now time.Time) {
-	if pageW > 0 && pageW < tbStackW && a.tb.sel != "" {
-		a.tbPaneFull(c, p, a.tb.sel) // one column of sections: the panel takes the page
+// panel beside them — or the panel alone, where there is no room for both.
+func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, lay tbLayout, cols tbCols, now time.Time) {
+	if lay == tbLayoutReplace {
+		a.tbPaneFull(c, p, a.tb.sel) // the panel takes the page
 		return
 	}
 	ui.Row(c.Key("tb-body")).Grow(1).MinHeight(0).FillWidth().AlignItems(ui.Stretch).Children(func() {
@@ -147,7 +224,7 @@ func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols
 		// out (tbBoard), so they never need the width worked out here.
 		wrap := ui.Column(c.Key("tb-cols-wrap")).Grow(1).MinWidth(0).MinHeight(0)
 		wrap.Children(func() {
-			a.tbBoard(c, p, pageW, cols, now)
+			a.tbBoard(c, p, pageW, lay, cols, now)
 		})
 		// A click on the board's own ground closes the panel: the cards and
 		// the columns' own controls are inside this, and take their own.
@@ -161,11 +238,12 @@ func (a *App) tbBody(c *ui.Context, p *theme.Palette, pageW float32, cols tbCols
 }
 
 // tbHeader is the board's strip: its name, the search over the chats and
-// how many are archived (off the board). narrow: the panel took the page, so
-// the strip offers the way back to the columns.
-func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, narrow bool) {
+// how many are archived (off the board). Where the panel took the page the
+// strip offers the way back to the columns; where four columns do not fit
+// at all, the archived count would be a number with nothing behind it.
+func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, pageW float32) {
 	ui.Row(c.Key("tb-head")).Height(tbHeadH).Shrink(0).AlignItems(ui.Center).Gap(6.5).PaddingStart(16).PaddingEnd(18).Children(func() {
-		if a.tb.sel != "" && narrow {
+		if a.tb.sel != "" && pageW < tbColsBesideW {
 			// The panel took the page: the way back to the columns.
 			if g4Btn(c.Key("tb-head-back"), p, g4B{v: g4Ghost, sm: true, icon: cviArrowLeft,
 				label: i18n.T("threads.board.pane.back", "Board")}).Clicked() {
@@ -175,7 +253,7 @@ func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, narrow boo
 		ui.Text(c, i18n.T("threads.board.title", "Session board")).FontSize(13).LineHeight(16.25 / 13).FontWeight(500).
 			TextColor(p.Foreground).NoWrap()
 		ui.Spacer(c).Grow(1)
-		if archived > 0 {
+		if archived > 0 && pageW >= tbColsMinW {
 			ui.Row(c.Key("tb-archived")).Shrink(0).Height(20).Gap(4).Padding(0, 6.5).Radius(10).
 				Background(p.Foreground.Alpha(.05)).AlignItems(ui.Center).
 				Tooltip(i18n.T("threads.board.archivedTip", "Archived chats are in the sidebar's Archived section")).Children(func() {
@@ -189,11 +267,12 @@ func (a *App) tbHeader(c *ui.Context, p *theme.Palette, archived int, narrow boo
 }
 
 // tbSearchBox is the header's search: it narrows the board to the chats
-// whose title holds what was typed, on this window alone.
+// whose title holds what was typed, on this window alone. It gives way in a
+// narrow page rather than pushing the strip out of it.
 func (a *App) tbSearchBox(c *ui.Context, p *theme.Palette) {
 	label := i18n.T("threads.board.search", "Search sessions")
-	box := ui.Row(c.Key("tb-search")).Width(182).Height(22.75).Shrink(0).Gap(4.875).Padding(0, 6.5).Radius(radiusMd).
-		AlignItems(ui.Center).Border(1, ui.Transparent)
+	box := ui.Row(c.Key("tb-search")).Width(182).Shrink(1).MinWidth(96).Height(22.75).Gap(4.875).Padding(0, 6.5).
+		Radius(radiusMd).AlignItems(ui.Center).Border(1, ui.Transparent)
 	if box.FocusWithin() || a.tb.search != "" {
 		box.Background(p.Background).BorderColor(p.Border)
 	} else {
@@ -252,41 +331,73 @@ func (a *App) tbRows() []int {
 	return out
 }
 
+// tbWaitKey is the shape of the pending lists the waiting index was built
+// from: their lengths and where they start, both O(1). The watcher replaces
+// the lists whole (they are read from a socket and handed over), so a new
+// shape is a new index; a list changed in place, at the same length and the
+// same first element, is not one it makes.
+type tbWaitKey struct {
+	na, nq int
+	pa, pq unsafe.Pointer
+}
+
+// tbWaitsIndex is every chat's waiting approvals and questions, in one map
+// built once a frame. The board asks for a chat's count several times a
+// frame — the column rule, the card, the panel's chip — and each answer used
+// to walk every pending request: that is the O(chats × requests) the index
+// takes away.
+func (a *App) tbWaitsIndex() map[string][2]int {
+	s := a.msgPending()
+	if s == nil {
+		return nil
+	}
+	k := tbWaitKey{na: len(s.approvals), nq: len(s.questions)}
+	if k.na > 0 {
+		k.pa = unsafe.Pointer(&s.approvals[0])
+	}
+	if k.nq > 0 {
+		k.pq = unsafe.Pointer(&s.questions[0])
+	}
+	if a.tb.waitIdx != nil && a.tb.waitKey == k {
+		return a.tb.waitIdx
+	}
+	idx := make(map[string][2]int, k.na+k.nq)
+	for i := range s.approvals {
+		id := s.approvals[i].ThreadID
+		e := idx[id]
+		e[0]++
+		idx[id] = e
+	}
+	for i := range s.questions {
+		id := s.questions[i].ThreadID
+		e := idx[id]
+		e[1]++
+		idx[id] = e
+	}
+	a.tb.waitIdx, a.tb.waitKey = idx, k
+	a.tb.waitBuilds++
+	return idx
+}
+
 // tbWaits is how many tool approvals and ask-user questions wait on id.
 func (a *App) tbWaits(id string) int {
-	if sbWaitingCounts == nil {
-		return 0
-	}
-	ap, q := sbWaitingCounts(a, id)
+	ap, q := a.tbWaitsSplit(id)
 	return ap + q
 }
 
 // tbWaitsSplit is how many tool approvals and ask-user questions wait on
-// id, apart: the card says which.
+// id, apart: the card says which. It reads the frame's index
+// (tbWaitsIndex); with no watcher state to index it falls back to the hook
+// that scans the lists.
 func (a *App) tbWaitsSplit(id string) (approvals, questions int) {
 	if sbWaitingCounts == nil {
 		return 0, 0
 	}
-	return sbWaitingCounts(a, id)
-}
-
-// tbSubCount is how many subagents thread id has running, for the panel's
-// header (read only: the Subagents panel is the conversation's own).
-func (a *App) tbSubCount(id string) int {
-	s := a.msgToolsPeek()
-	if s == nil {
-		return 0
+	if a.msgPend == nil {
+		return sbWaitingCounts(a, id)
 	}
-	n := 0
-	for _, r := range s.subs {
-		if r.streaming && r.threadID == id {
-			n++
-		}
-	}
-	if n == 0 && s.subSnap[id] {
-		n = 1
-	}
-	return n
+	e := a.tbWaitsIndex()[id]
+	return e[0], e[1]
 }
 
 // tbSwitchRow is the row the board's switch ends, under the Alma/Herdr

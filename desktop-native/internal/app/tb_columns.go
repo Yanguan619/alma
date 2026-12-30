@@ -52,17 +52,99 @@ func (a *App) tbLeadsFor(rows []int) *tbLeads {
 	return lc
 }
 
+// tbColsKey is what the columns are read from that no single counter covers:
+// the sidebar's own visible-list key, the statuses' revision, the settings
+// and the Lead links, the search, the chat the panel holds, and a digest of
+// each row's own facts (running, waiting, unread, failed) — the marks that
+// bump no counter at all.
+type tbColsKey struct {
+	vis      sbVisKey
+	gtdRev   int
+	settings int
+	leadVer  int
+	search   string
+	pinID    string
+	pinCol   string
+	pinMan   bool
+	marks    uint64
+	n        int
+}
+
+// tbColsCache is the columns of the last read, when they must be read again
+// (hold: a chat that just stopped running keeps its card in progress for
+// tbBusyHold, and nothing else changes in that time), and how many times
+// they have been read — the last for the tests.
+type tbColsCache struct {
+	valid    bool
+	key      tbColsKey
+	cols     tbCols
+	rebuilds int
+	hold     time.Time
+}
+
+// tbColsKeyNow is the key the columns are read under. Reading it is O(rows),
+// which the board pays anyway: it is the per-chat work (the Lead maps, the
+// sorting, the allocations) that the cache takes away.
+//
+// It also keeps the running hold honest: a chat seen running has its clock
+// stamped here, so a chat that runs for many frames still holds for
+// tbBusyHold after it stops rather than from the frame it was first seen.
+func (a *App) tbColsKeyNow(rows []int, now time.Time) tbColsKey {
+	k := tbColsKey{
+		vis: a.sbVisKeyNow(), gtdRev: a.sb.gtdRev, settings: a.sb.settingsVer,
+		leadVer: a.leadHub().allVer, search: a.tb.search,
+		pinID: a.tb.pinnedID, pinCol: a.tb.pinnedCol, pinMan: a.tb.pinnedManual,
+		n: len(rows),
+	}
+	h := uint64(14695981039346656037)
+	mix := func(v uint64) { h ^= v; h *= 1099511628211 }
+	for _, ti := range rows {
+		mix(uint64(ti))
+		t := a.sbThread(ti)
+		if t == nil {
+			continue
+		}
+		id := t.ID
+		var bits uint64
+		if a.sbBusy(id) {
+			bits |= 1
+			if a.tb.busyAt == nil {
+				a.tb.busyAt = map[string]time.Time{}
+			}
+			a.tb.busyAt[id] = now
+		}
+		if a.tbWaits(id) > 0 {
+			bits |= 2
+		}
+		if a.threadUnread(id) {
+			bits |= 4
+		}
+		if a.ux26Failed(id) {
+			bits |= 8
+		}
+		mix(bits)
+	}
+	k.marks = h
+	return k
+}
+
 // tbColumns sorts the chats into the board's four columns and counts the
 // archived ones. A chat lands in exactly one column; Done is newest first.
 //
-// The columns are read afresh every frame rather than cached: what moves a
-// card is not one counter. The statuses, the running turns, the subagents
-// and the Lead links bump a.sb.gtdRev, but the unread marks and the pending
-// approvals do not, so a cache key would have to carry their own
-// signatures too.
+// The columns are read again only when tbColsKeyNow says something they are
+// read from changed — which includes the marks that bump no counter (an
+// unread mark, a pending approval, a turn that started), because those are
+// in the key's digest. A held card keeps the columns as they were until
+// tbBusyHold runs out; tbPage wakes the page for it (c.After).
 func (a *App) tbColumns(rows []int, now time.Time) tbCols {
+	cc := &a.tb.cols
+	k := a.tbColsKeyNow(rows, now)
+	if cc.valid && cc.key == k && (cc.hold.IsZero() || now.Before(cc.hold)) {
+		return cc.cols
+	}
 	out := tbCols{manual: map[string]bool{}}
 	lc := a.tbLeadsFor(rows)
+	hold := time.Time{}
 	for _, ti := range rows {
 		t := a.sbThread(ti)
 		if t == nil {
@@ -81,6 +163,13 @@ func (a *App) tbColumns(rows []int, now time.Time) tbCols {
 			out.needs = append(out.needs, ti)
 		case tbColDone:
 			out.done = append(out.done, ti)
+		}
+		// A chat that has stopped but is still held in progress says when
+		// the hold ends; the columns must be read again by then.
+		if at, ok := a.tb.busyAt[t.ID]; ok && !a.sbBusy(t.ID) {
+			if until := at.Add(tbBusyHold); until.After(now) && (hold.IsZero() || until.Before(hold)) {
+				hold = until
+			}
 		}
 	}
 	slices.SortStableFunc(out.done, func(x, y int) int {
@@ -102,6 +191,8 @@ func (a *App) tbColumns(rows []int, now time.Time) tbCols {
 			out.archived++
 		}
 	}
+	cc.valid, cc.key, cc.cols, cc.hold = true, k, out, hold
+	cc.rebuilds++
 	return out
 }
 
