@@ -329,12 +329,18 @@ func TestGlECGEdgeIsOneUnbrokenLine(t *testing.T) {
 	im := tt.Image()
 	// The top edge, a stretch of it away from the head and its wave: the
 	// trace stands half a DIP in, so its centre is row 81 of 400 at 2x.
-	y, x0, x1 := 81, 400, 1200
+	x0, x1 := 400, 1200
 	greenAt := func(x, yy int) int {
 		r, g, _, _ := im.At(x, yy).RGBA()
 		return int(g>>8) - int(r>>8)
 	}
-	first := greenAt(x0, y)
+	// The trace stands half a DIP in from the box' edge, up to a wave's
+	// height out of it: the flat run's own colour is the most ink a column
+	// there carries.
+	first := 0
+	for yy := 60; yy <= 100; yy++ {
+		first = max(first, greenAt(x0, yy))
+	}
 	inkG := int(glECGInk(p).G) - int(glECGInk(p).R)
 	if first < 20 {
 		t.Fatalf("no trace on the top edge at %d: greenness %d", x0, first)
