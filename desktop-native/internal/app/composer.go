@@ -496,7 +496,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 	})
 	// gl_composer_lift.go: the card floats over the chat, a step higher
 	// while the keyboard is in it and again while a reply comes
-	glComposerLift(form, p, glComposerLiftOf(cmpFocused, busy))
+	glComposerLift(form, p, formR, glComposerLiftOf(cmpFocused, busy))
 	if text != a.draft[key] {
 		// A digit typed into the empty composer while the agent asks picks
 		// that option instead (ux1_keys.go): digits never reach OnTextKey.
