@@ -12,7 +12,12 @@ pack step):
     python scripts/ship-local.py --branch feat/x    # work on another branch
     python scripts/ship-local.py --skip-sync        # don't fetch/rebase
     python scripts/ship-local.py --no-self-test     # almapack without -self-test
+    python scripts/ship-local.py --tests 'TestTb'   # run this pattern instead of the derived set
     python scripts/ship-local.py --dry-run          # print the plan, run nothing
+
+It works on any feature branch of the fork, not just the board one: the tests it
+runs are derived from what the branch itself changed (see step 2). It refuses to
+run on main/master — switch to a feature branch or pass --branch <name>.
 
 Steps, in this order; the first one that fails stops the run:
 
@@ -20,9 +25,14 @@ Steps, in this order; the first one that fails stops the run:
               branch onto upstream/main. A conflict stops here: the rebase is
               aborted again (nothing is auto-resolved), the conflicted files are
               printed, and the tree is left clean for you to resolve by hand.
-  2. verify   in desktop-native: go build ./..., go vet ./internal/app/,
-              go test ./internal/app/ -run 'TestTb|TestRcHostBar|TestSidebar'
-              -count=1, go test ./internal/i18n/ -count=1
+  2. verify   in desktop-native: go build ./..., go vet on every package the
+              branch touched, then go test per package — for a package whose
+              *_test.go files are in the branch, the TestXxx functions from
+              those files; otherwise the tests whose names match the changed
+              file names; a small package with nothing narrower runs whole, and
+              a big one (internal/app, ~3400 tests, a quarter of an hour) is
+              reported instead of being run blind. ./internal/i18n/ always runs.
+              --tests '<regex>' overrides the derivation.
   3. push     git push --force-with-lease origin <branch>, then git push origin
               main (the fork's mirror of upstream/main)
   4. pack     pnpm build:server at the repo root, then
@@ -73,8 +83,10 @@ VENDOR_TOOLS = {
     "lark-cli": ["lark-cli.exe"],
 }
 
-# The test selection the board work is verified by.
-TB_TESTS = "TestTb|TestRcHostBar|TestSidebar"
+# The branches this script must never ship from: main is the fork's mirror of
+# upstream/main, and `git push origin main` mirrors it — pushing the feature
+# branch from a checkout that is itself on main is always a mistake.
+MAIN_BRANCHES = {"main", "master"}
 
 
 class Fail(Exception):
@@ -164,6 +176,19 @@ def _cmdline(argv: Sequence[str]) -> str:
     return " ".join(out)
 
 
+def _short_cmdline(argv: Sequence[str]) -> str:
+    """_cmdline, but a long -run pattern (hundreds of test names) is elided."""
+    line = _cmdline(argv)
+    if len(line) <= 120:
+        return line
+    parts = [str(a) for a in argv]
+    if "-run" in parts:
+        i = parts.index("-run")
+        pattern = parts[i + 1]
+        parts[i + 1] = f"<{pattern.count('|') + 1} test names>"
+    return _cmdline(parts)
+
+
 def run(argv: Sequence[str], cwd: Path, log: Log, env: Optional[dict] = None) -> None:
     """Run a command the run depends on; raise Fail when it exits non-zero."""
     cmd = _resolve(argv)
@@ -219,9 +244,172 @@ class Ctx:
     self_test: bool = True
     head: str = ""
     pushed: str = ""
-    tests_seconds: float = 0.0
+    verify_seconds: float = 0.0
     installer: Optional[Path] = None
     vendor_copies: list = field(default_factory=list)
+    vet_pkgs: list = field(default_factory=list)
+    test_plan: list = field(default_factory=list)
+    notes: list = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# what to verify: derived from the branch's own diff against upstream/main
+
+# A test function is `func TestXxx(t *testing.T)`; requiring the testing
+# parameter keeps helpers (and TestMain) out of the -run pattern.
+GO_TEST_NAME = re.compile(
+    r"^func (Test[A-Za-z0-9_]+)\(\s*\w+\s+\*testing\.[TB]\)", re.MULTILINE)
+
+# Parts of a changed file name that say nothing about which tests cover it.
+GENERIC_TOKENS = {"test", "tests", "the", "and", "for", "new", "old", "fix"}
+
+# A file-name token matching more tests than this narrows nothing ("app" in
+# internal/app matches hundreds), so it is dropped from the fallback selection.
+TOKEN_MAX_MATCHES = 40
+
+# A package with at most this many tests is run whole when no narrower set can
+# be derived from the branch. Above it the suite is too slow to run blind
+# (internal/app has ~3400 tests and takes about a quarter of an hour), so the
+# run reports the gap instead — --tests fills it on demand.
+WHOLE_PKG_MAX_TESTS = 150
+
+# The package that checks the locale copies stay in sync; always verified.
+I18N_PKG = "./internal/i18n"
+
+
+@dataclass
+class PkgTests:
+    """One `go test` invocation: a package and, optionally, a -run pattern."""
+
+    pkg: str
+    regex: Optional[str] = None
+    why: str = ""
+
+    def describe(self) -> str:
+        if self.regex is None:
+            return "the whole package"
+        return f"{self.regex.count('|') + 1} test name(s)"
+
+    def argv(self) -> list:
+        out = ["go", "test", self.pkg, "-count=1"]
+        if self.regex is not None:
+            out += ["-run", self.regex]
+        return out
+
+
+def _changed_paths(ctx: Ctx) -> list:
+    """Repo-relative paths the branch changed since it left upstream/main."""
+    rc, out = capture(["git", "diff", "--name-only", "-z", "upstream/main...HEAD"], ctx.repo)
+    if rc != 0:
+        raise Fail(
+            "cannot list the branch's changes against upstream/main: "
+            f"{out.strip() or 'git diff failed'}\n"
+            "  (does the remote 'upstream' exist? without it, pass --tests '<regex>')"
+        )
+    return [p for p in out.split("\0") if p]
+
+
+def _changed_packages(ctx: Ctx) -> dict:
+    """desktop-native-relative package dir -> the .go file names changed there."""
+    by_pkg: dict = {}
+    for path in _changed_paths(ctx):
+        if not path.endswith(".go") or not path.startswith("desktop-native/"):
+            continue
+        rel = Path(path[len("desktop-native/"):])
+        by_pkg.setdefault(rel.parent.as_posix(), []).append(rel.name)
+    return by_pkg
+
+
+def _test_names(path: Path) -> list:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return GO_TEST_NAME.findall(text)
+
+
+def _pkg_test_names(pkgdir: Path) -> list:
+    names: list = []
+    for f in sorted(pkgdir.glob("*_test.go")):
+        names += _test_names(f)
+    return sorted(set(names))
+
+
+def _tokens(file_name: str) -> list:
+    stem = Path(file_name).stem
+    out = [t.lower() for t in re.split(r"[^A-Za-z0-9]+", stem)]
+    return [t for t in out if len(t) >= 3 and t not in GENERIC_TOKENS]
+
+
+def _run_re(names: Sequence[str]) -> str:
+    """A -run pattern matching exactly these test functions (and their subtests)."""
+    return "^(?:" + "|".join(re.escape(n) for n in names) + ")$"
+
+
+def derive_tests(ctx: Ctx, override: Optional[str]) -> list:
+    """The go test invocations that verify this branch, from its own diff."""
+    root = ctx.repo / "desktop-native"
+    by_pkg = _changed_packages(ctx)
+    plan: list = []
+
+    for pkgdir in sorted(by_pkg):
+        gopkg = "./" + (pkgdir or ".")
+        files = by_pkg[pkgdir]
+        names_in_dir = _pkg_test_names(root / pkgdir)
+
+        if override:
+            # --tests narrows the feature packages; the locale check is not a
+            # feature and keeps running whole (see I18N_PKG below).
+            if names_in_dir and gopkg != I18N_PKG:
+                plan.append(PkgTests(pkg=gopkg, regex=override, why="--tests"))
+            continue
+
+        # 1. the branch touches this package's tests: run exactly those tests
+        own_tests = sorted(f for f in files if f.endswith("_test.go"))
+        if own_tests:
+            names: list = []
+            for f in own_tests:
+                names += _test_names(root / pkgdir / f)
+            names = sorted(set(names))
+            if names:
+                plan.append(PkgTests(pkg=gopkg, regex=_run_re(names),
+                                     why="its test files are in the branch"))
+                continue
+
+        # 2. no test change: pick the tests whose names match the files changed
+        picked: list = []
+        for token in dict.fromkeys(t for f in files for t in _tokens(f)):
+            hits = [n for n in names_in_dir if token in n.lower()]
+            if 0 < len(hits) <= TOKEN_MAX_MATCHES:
+                picked += hits
+        picked = sorted(set(picked))
+        if picked:
+            plan.append(PkgTests(pkg=gopkg, regex=_run_re(picked),
+                                 why="its changed file names match these tests"))
+            continue
+
+        # 3. nothing narrower: a small package runs whole, a big one is reported
+        if not names_in_dir:
+            continue
+        if len(names_in_dir) <= WHOLE_PKG_MAX_TESTS:
+            plan.append(PkgTests(pkg=gopkg, why="small package, run whole"))
+            continue
+        ctx.notes.append(
+            f"no test file changed in {gopkg} and no test name matched the changed files "
+            f"({len(names_in_dir)} tests there); that package is covered by build+vet only — "
+            f"pass --tests '<regex>' to run some of it"
+        )
+
+    # the locale copies are checked by the i18n package whatever the branch did
+    if not any(t.pkg == I18N_PKG for t in plan):
+        plan.append(PkgTests(pkg=I18N_PKG, why="always"))
+    return plan
+
+
+def vet_packages(ctx: Ctx) -> list:
+    """The packages `go vet` checks: every one the branch touched."""
+    pkgs = ["./" + (d or ".") for d in sorted(_changed_packages(ctx))]
+    return pkgs or ["./internal/app/"]
 
 
 # --------------------------------------------------------------------------- #
@@ -266,12 +454,15 @@ def step_sync(ctx: Ctx) -> None:
 
 def step_verify(ctx: Ctx) -> None:
     dn = ctx.repo / "desktop-native"
+    log = ctx.log
     t0 = time.time()
-    run(["go", "build", "./..."], dn, ctx.log)
-    run(["go", "vet", "./internal/app/"], dn, ctx.log)
-    run(["go", "test", "./internal/app/", "-run", TB_TESTS, "-count=1"], dn, ctx.log)
-    run(["go", "test", "./internal/i18n/", "-count=1"], dn, ctx.log)
-    ctx.tests_seconds = time.time() - t0
+    run(["go", "build", "./..."], dn, log)
+    run(["go", "vet", *ctx.vet_pkgs], dn, log)
+    for t in ctx.test_plan:
+        log.line(f"  {t.pkg}: {t.describe()} ({t.why})")
+    for t in ctx.test_plan:
+        run(t.argv(), dn, log)
+    ctx.verify_seconds = time.time() - t0
 
 
 # --------------------------------------------------------------------------- #
@@ -442,10 +633,9 @@ def plan(ctx: Ctx, args: argparse.Namespace) -> list:
     if not args.skip_tests:
         out += [
             ("verify", dn, ["go", "build", "./..."]),
-            ("verify", dn, ["go", "vet", "./internal/app/"]),
-            ("verify", dn, ["go", "test", "./internal/app/", "-run", TB_TESTS, "-count=1"]),
-            ("verify", dn, ["go", "test", "./internal/i18n/", "-count=1"]),
+            ("verify", dn, ["go", "vet", *ctx.vet_pkgs]),
         ]
+        out += [("verify", dn, t.argv()) for t in ctx.test_plan]
     if not args.no_push:
         out += [
             ("push", repo, ["git", "push", "--force-with-lease", "origin", ctx.branch]),
@@ -502,6 +692,12 @@ def preflight(args: argparse.Namespace, repo: Path) -> Ctx:
     if current == "HEAD":
         raise Fail("HEAD is detached; check out a branch first")
     branch = args.branch or current
+    if branch in MAIN_BRANCHES:
+        raise Fail(
+            f"refusing to ship from {branch!r}: main mirrors upstream/main, so it is never "
+            f"what this script pushes as a feature branch.\n"
+            f"  check out a feature branch (git checkout feat/x) or pass --branch <name>"
+        )
     if branch != current:
         rc, out = capture(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo)
         if rc != 0:
@@ -518,8 +714,19 @@ def preflight(args: argparse.Namespace, repo: Path) -> Ctx:
             raise Fail(f"{name} is not on PATH")
 
     head = capture(["git", "rev-parse", "--short=9", "HEAD"], repo)[1].strip()
-    return Ctx(repo=repo, branch=branch, version=read_version(repo), log=Log(),
-               self_test=not args.no_self_test, head=head)
+    ctx = Ctx(repo=repo, branch=branch, version=read_version(repo), log=Log(),
+              self_test=not args.no_self_test, head=head)
+
+    if not args.skip_tests:
+        ctx.vet_pkgs = vet_packages(ctx)
+        ctx.test_plan = derive_tests(ctx, args.tests)
+        ahead = int(capture(["git", "rev-list", "--count", "upstream/main..HEAD"], repo)[1].strip() or 0)
+        if ahead == 0:
+            ctx.notes.append(
+                f"{branch} has no commits of its own against upstream/main — "
+                f"is it the branch you meant to ship?"
+            )
+    return ctx
 
 
 def mb(path: Optional[Path]) -> str:
@@ -536,8 +743,11 @@ def summary(ctx: Ctx, done: list, failed: Optional[tuple] = None) -> None:
              + (f" (origin: {ctx.pushed})" if ctx.pushed else ""))
     if done:
         log.line("steps      " + " · ".join(f"{name} {secs:.0f}s" for name, secs in done))
-    if ctx.tests_seconds:
-        log.line(f"tests      ok, {ctx.tests_seconds:.0f}s")
+    if ctx.verify_seconds:
+        ran = ", ".join(f"{t.pkg} {t.describe()}" for t in ctx.test_plan) or "nothing"
+        log.line(f"verify     ok, {ctx.verify_seconds:.0f}s (build+vet+test) — {ran}")
+    for note in ctx.notes:
+        log.line(f"note       {note}")
     if ctx.vendor_copies:
         log.line("vendor     " + "; ".join(ctx.vendor_copies))
     if ctx.installer:
@@ -561,6 +771,8 @@ def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     p.add_argument("--repo", help="the Alma checkout (default: this script's repo)")
     p.add_argument("--skip-sync", action="store_true", help="do not fetch upstream, move main or rebase")
     p.add_argument("--skip-tests", action="store_true", help="skip go build/vet/test")
+    p.add_argument("--tests", metavar="REGEX",
+                   help="run this -run pattern in the changed packages instead of the derived set")
     p.add_argument("--no-push", action="store_true", help="do not push to origin")
     p.add_argument("--no-pack", action="store_true", help="do not build the installer")
     p.add_argument("--no-self-test", action="store_true", help="pack without almapack's -self-test")
@@ -594,7 +806,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.dry_run:
         print(f"ship-local: plan for {ctx.branch} (version {ctx.version}), nothing is run\n")
         for step, cwd, cmd in plan(ctx, args):
-            print(f"  [{step}] {_cmdline(cmd)}   ({cwd})")
+            print(f"  [{step}] {_short_cmdline(cmd)}   ({cwd})")
+        if ctx.test_plan:
+            print("\n  tests derived from the branch's diff against upstream/main:")
+            for t in ctx.test_plan:
+                print(f"    {t.pkg:<20} {t.describe():<22} {t.why}")
+        for note in ctx.notes:
+            print(f"  note: {note}")
         if not args.no_pack:
             print(f"  [pack] copy dist/alma-{ctx.version}-win-x64.exe + latest.yml from "
                   f"desktop-native/build/package/release")
