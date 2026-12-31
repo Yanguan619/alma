@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/yetone/alma/desktop-native/internal/webfiles"
 )
@@ -29,6 +30,7 @@ const webAssets = "resources/web"
 // browsers keep them (the page itself is never cached), the wasm only
 // gzipped (the server sends it as is), and the PWA files.
 func buildWeb(wt, dir, version string) error {
+	started := time.Now()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
@@ -93,7 +95,7 @@ func buildWeb(wt, dir, version string) error {
 	if err := os.Rename(stage, dir); err != nil {
 		return err
 	}
-	logf("Web UI: %s (%.1f MB, %.1f MB gzipped)", dir, float64(len(wasm))/1e6, float64(len(gz))/1e6)
+	logf("Web UI: %s (%.1f MB, %.1f MB gzipped) in %s", dir, float64(len(wasm))/1e6, float64(len(gz))/1e6, time.Since(started).Round(100*time.Millisecond))
 	return nil
 }
 

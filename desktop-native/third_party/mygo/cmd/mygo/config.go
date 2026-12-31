@@ -297,6 +297,9 @@ func (c *Config) validate() error {
 	if c.Windows.Certificate != "" && c.Windows.SignCommand != "" {
 		return errors.New("windows.certificate and windows.signCommand exclude each other")
 	}
+	if err := checkCompressor(c.Windows.Compressor); err != nil { // alma patch
+		return err
+	}
 	if strings.ContainsFunc(c.Windows.DisplayName, unicode.IsControl) {
 		return fmt.Errorf("windows.displayName %q cannot hold control characters, such as line breaks", c.Windows.DisplayName)
 	}

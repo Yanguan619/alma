@@ -329,9 +329,11 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 		if err := compile(goarch, exe); err != nil {
 			return nil, err
 		}
+		copying := time.Now()
 		if err := copyResources(res, stage); err != nil {
 			return nil, err
 		}
+		logf("Copied the resources in %s", time.Since(copying).Round(100*time.Millisecond))
 		if c.Windows.signs() {
 			if err := signWindows(c, exe); err != nil {
 				return nil, err
