@@ -261,7 +261,7 @@ class Ctx:
     main_sha: str = ""
     main_pushed: str = ""
     merged: str = ""
-    branch_state: str = "untouched"
+    branch_state: str = "kept (not shipped)"
     on_main: bool = False
     verify_seconds: float = 0.0
     installer: Optional[Path] = None
@@ -589,10 +589,21 @@ def step_cleanup(ctx: Ctx) -> None:
     if not ctx.on_main:
         git(ctx, "checkout", MAIN_BRANCH)
         ctx.on_main = True
-    # -d (not -D): it refuses to drop a branch whose commits are not in main,
-    # which is exactly the check that says the merge really happened.
-    git(ctx, "branch", "-d", ctx.branch)
-    log.line(f"  deleted the local branch {ctx.branch}")
+
+    # The check that says the merge really happened is "is the branch an
+    # ancestor of main". It has to be done here rather than left to `branch -d`:
+    # -d also compares against the branch's own upstream, which for a feature
+    # branch cut off upstream/main is upstream/main — something we never merge
+    # into — so it would refuse a branch that is sitting right there in main.
+    rc, out = capture(["git", "merge-base", "--is-ancestor", ctx.branch, MAIN_BRANCH], ctx.repo)
+    if rc != 0:
+        ctx.branch_state = "kept (not merged)"
+        raise Fail(
+            f"{ctx.branch} is not merged into {MAIN_BRANCH} (git merge-base --is-ancestor says so, "
+            f"{out.strip() or 'exit ' + str(rc)}); refusing to delete it"
+        )
+    git(ctx, "branch", "-D", ctx.branch)
+    log.line(f"  deleted the local branch {ctx.branch} (it is in {MAIN_BRANCH})")
 
     rc, out = capture(["git", "ls-remote", "origin", f"refs/heads/{ctx.branch}"], ctx.repo)
     if rc != 0:
@@ -614,7 +625,7 @@ def step_cleanup(ctx: Ctx) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# step 4: pack
+# step 6: pack
 
 
 def vendor_pins(repo: Path) -> dict:
@@ -788,7 +799,8 @@ def plan(ctx: Ctx, args: argparse.Namespace) -> list:
         ]
         if not args.keep_branch:
             out += [
-                ("delete", repo, ["git", "branch", "-d", ctx.branch]),
+                ("delete", repo, ["git", "merge-base", "--is-ancestor", ctx.branch, MAIN_BRANCH]),
+                ("delete", repo, ["git", "branch", "-D", ctx.branch]),
                 ("delete", repo, ["git", "push", "origin", "--delete", ctx.branch]),
             ]
     if not args.no_pack:
@@ -891,6 +903,10 @@ def mb(path: Optional[Path]) -> str:
 
 def summary(ctx: Ctx, done: list, failed: Optional[tuple] = None) -> None:
     log = ctx.log
+    if not ctx.main_sha:
+        rc, out = capture(["git", "rev-parse", "--short=9", MAIN_BRANCH], ctx.repo)
+        if rc == 0 and out.strip():
+            ctx.main_sha = out.strip()
     log.line("")
     log.line("─" * 60)
     log.line(f"branch     {ctx.branch} @ {ctx.head}"
@@ -1023,7 +1039,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ctx.log.line("")
 
     # the shas the summary prints are the ones the run ended on
-    if ctx.branch_state.startswith("untouched") or ctx.branch_state.startswith("kept"):
+    if ctx.branch_state.startswith("kept"):
         rc, out = capture(["git", "rev-parse", "--short=9", f"refs/heads/{ctx.branch}"], repo)
         if rc == 0 and out.strip():
             ctx.head = out.strip()
