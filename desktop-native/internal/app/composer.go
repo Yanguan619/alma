@@ -102,16 +102,17 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 	case home:
 		form.Background(p.ComposerBg)
 	default:
-		form.Background(p.Background)
+		// A card, not the pane's own fill: with glComposerLift it is a
+		// sheet lying on the chat rather than a hole cut into it. The hero
+		// wears the same white as this and its ComposerBg.
+		form.Background(p.Card)
 	}
 	a.bdComposerDrop(p, form, key, dragOver, &text)       // bd_dock.go: a board card → its text
 	a.w8ComposerDrop(p, form, key, home, dragOver, &text) // w8_dnd.go: a dragged reference → @ mention
-	// No shadow: its hairline border parts it from the chat (a grey
-	// smudge under it read as dirt on a light window).
 	form.Transition(colorFade(150 * time.Millisecond))
 	w3Composer(form)                   // w3_retro.go: the textarea is the retro field
 	z6rComposerDrag(form, p, dragOver) // z6: keep the drop tint (z6r_chrome.go)
-	// gl_composer_glow.go: an accent arc runs round the edge while the reply comes
+	// gl_composer_glow.go: an ECG trace runs round the edge while the reply comes
 	glComposerEdge(c, form, p, formR, streaming && !home && !dragOver)
 	// The empty composer says what it takes, @ and / among it; the field
 	// keeps "Type a message..." as its name (cmpFieldName).
@@ -169,6 +170,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		submitKey = cmpExpandSendKey(submitKey)
 		keyTip = func(s string) string { return s + " (" + kbLabel(submitKey) + ")" }
 	}
+	cmpFocused := false
 	form.Children(func() {
 		if !home && !a.qwQuickChat() {
 			// Chat.tsx's composerOverlay: snow piling on the card's top edge
@@ -327,6 +329,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		if !sideDock {
 			a.f6.inCmp = ta.Focused() // ux19_focus.go
 		}
+		cmpFocused = ta.Focused() // gl_composer_lift.go: the card rises under the keyboard
 		if !home && key == a.current {
 			a.ux30Track(key, text, ta.Focused()) // ux30_redirect.go: the typing guard
 		}
@@ -491,6 +494,9 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 			})
 		}
 	})
+	// gl_composer_lift.go: the card floats over the chat, a step higher
+	// while the keyboard is in it and again while a reply comes
+	glComposerLift(form, p, glComposerLiftOf(cmpFocused, busy))
 	if text != a.draft[key] {
 		// A digit typed into the empty composer while the agent asks picks
 		// that option instead (ux1_keys.go): digits never reach OnTextKey.
