@@ -42,7 +42,10 @@ Steps, in this order; the first one that fails stops the run:
   3. push     git push --force-with-lease origin <branch>
   4. merge    git checkout main; git merge --no-ff <branch>; git push origin
               main. --no-ff keeps a merge commit so the branch's history stays
-              readable in main. The run stays on main from here on.
+              readable in main. The run stays on main from here on. main is also
+              pointed at origin/main as its upstream (it used to track
+              upstream/main, back when it was that remote's mirror); upstream
+              stays a remote to fetch from — step 1 merges it in.
   5. delete   git branch -d <branch> and git push origin --delete <branch>, and
               then check on the remote that the branch is really gone.
               --keep-branch skips the step; a delete that fails fails the run.
@@ -581,6 +584,29 @@ def step_merge(ctx: Ctx) -> None:
             f"the push did not land"
         )
     log.line(f"  origin/{MAIN_BRANCH} is at {ctx.main_pushed or '?'}")
+    track_origin_main(ctx)
+
+
+def track_origin_main(ctx: Ctx) -> None:
+    """Point main at origin/main, which is what it is now.
+
+    While main was a mirror of upstream/main its upstream was the upstream
+    remote; with the fork's merge commits in it, `git status` on main would
+    otherwise say "up to date with upstream/main" while being dozens of commits
+    ahead of it. upstream stays as a remote to fetch from, not as main's upstream.
+    """
+    want = f"origin/{MAIN_BRANCH}"
+    rc, out = capture(
+        ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{MAIN_BRANCH}@{{upstream}}"],
+        ctx.repo,
+    )
+    if rc == 0 and out.strip() == want:
+        return
+    rc, out = capture(["git", "branch", f"--set-upstream-to={want}", MAIN_BRANCH], ctx.repo)
+    if rc != 0:
+        ctx.notes.append(f"{MAIN_BRANCH} still does not track {want}: {out.strip()}")
+        return
+    ctx.log.line(f"  {MAIN_BRANCH} now tracks {want}")
 
 
 def step_cleanup(ctx: Ctx) -> None:
