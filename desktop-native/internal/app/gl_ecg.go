@@ -1,16 +1,20 @@
 package app
 
-// The heartbeat the composer's edge draws while a reply comes: an ECG
-// trace walking the rounded outline of the field, its flat run the field's
-// own hairline border, its P wave, QRS spike and T wave leaving the edge
-// (and the Q and S dipping back into it). The wave travels round the edge
-// a beat a second, and a bright head sweeps after it, the trace glowing
-// where the head has just passed, as a monitor's cursor lights what it
-// writes (glCamera, the field's own painting, is gl_composer_glow.go).
+// The heartbeat the composer's edge draws while a reply comes: an ECG trace
+// running round the field's rounded edge as a monitor writes one. The wave
+// is a heart's: a low P bump, the QRS spike that leaves the edge and dips
+// back into it, then the T wave. It travels the edge a beat a second, its
+// brightest point the head that has just finished a beat, the beats behind
+// it fading back into the faint trace that runs the rest of the way round.
 //
-// Everything here is pure: the walk's geometry, one beat's shape and how
-// strongly a piece of it shows, so the shape can be measured without
-// painting it.
+// The edge's own hairline stays where it was — the trace is drawn along it,
+// its flat run lying on the border — and the trace is in the sage Alma
+// marks what is well and what runs with, so the edge reads as alive rather
+// than as a second grey line.
+//
+// Everything here is pure: the walk's geometry, one beat's shape, how
+// strongly a piece of it shows and where the trace's points fall, so the
+// shape can be measured without painting it (gl_composer_glow.go paints).
 
 import (
 	"math"
@@ -18,51 +22,69 @@ import (
 )
 
 const (
-	// glECGWidth is the trace's width, DIPs.
-	glECGWidth = 1.8
-	// glECGAmpl is how far the R spike leaves the edge, DIPs. It stays
-	// inside the padding a composer is given (9.1 DIPs at the least), so
-	// the spike never reaches the pane's edge it would be clipped at.
+	// glECGAmpl is how far the R spike leaves the edge, DIPs. A composer
+	// gives its field at least 9.1 DIPs of room (mainpane's composer
+	// column), so the spike and the width of the trace stay inside it and
+	// the pane never clips them.
 	glECGAmpl = 8
-	// glECGBeats is how many beats the walk holds, when it can: a
-	// heartbeat takes a seventh of the walk, so a wide composer's beats
-	// are longer and travel faster, and the beat still passes any point
-	// once a second.
-	glECGBeats = 7
-	// glECGBeatMin and glECGBeatMax bound a beat, DIPs: a short edge (a
-	// side chat's field) keeps a beat it can show, a long one does not
-	// stretch into a straight.
-	glECGBeatMin, glECGBeatMax = 110, 340
-	// glECGTrail is the head's tail as a share of the walk: past it, the
-	// trace is at its dimmest.
-	glECGTrail = 0.14
-	// glECGDim is how strongly the trace shows far from the head: a faint
-	// trace all round the edge, the head's beat at full strength.
-	glECGDim = 0.24
+	// glECGWave is one beat's wave, DIPs: the P wave, the QRS complex and
+	// the T wave. The rest of a beat is its flat run, the baseline between
+	// beats, which is the field's own border.
+	glECGWave = 78
+	// glECGWaveShare is the most of a beat the wave may take: a field whose
+	// beats are shorter than the wave (a composer napped round a narrow
+	// pane) shrinks its wave to this share and keeps the rest flat.
+	glECGWaveShare = .92
+	// glECGPeriod is one heartbeat; the head takes glComposerTurn (3 s) to
+	// go round the edge, so a lap holds three beats and the wave passes any
+	// point of the edge once a second, as a monitor's does.
+	glECGPeriod = time.Second
+	// glECGFade is how quickly the head's light falls off behind it, in
+	// e-folds over a beat: a beat behind the head the trace is at
+	// glECGDim, where the rest of the lap stands.
+	glECGFade = 2.6
+	// glECGCornerStep is the longest chord a corner's turn is cut into,
+	// DIPs: at 3 DIPs a radius of 18.875 sags 0.06 DIP between two of them.
+	glECGCornerStep = 3
 )
 
-// glECGKnot is a point of one beat of the trace: At is its share of the
-// beat's length, Amp its height as a share of glECGAmpl, negative where it
-// turns into the field.
+// glECGKnot is a point of one beat's wave: At is its share of the wave's
+// own length (glECGWave DIPs, the beat's last), Amp its height as a share of
+// glECGAmpl, negative where it turns into the field.
 type glECGKnot struct {
 	At  float32
 	Amp float32
 }
 
-// glECGKnots is one beat: the flat run between beats, the P wave, the PR
-// segment, Q, the R spike, S, the J point and the ST segment, then the T
-// wave. The last knot closes the beat on the baseline, as the first opens
-// it.
-var glECGKnots = [...]glECGKnot{
-	{0.000, 0}, {0.045, 0},
-	{0.065, 0.10}, {0.085, 0.22}, {0.105, 0.27}, {0.125, 0.22}, {0.145, 0.10}, {0.165, 0}, // P
-	{0.285, 0},             // PR
-	{0.315, -0.12},         // Q
-	{0.345, 1.00},          // R
-	{0.375, -0.28},         // S
-	{0.410, 0}, {0.500, 0}, // J and ST
-	{0.525, 0.10}, {0.550, 0.26}, {0.575, 0.40}, {0.600, 0.46}, {0.625, 0.40}, {0.650, 0.26}, {0.675, 0.10}, {0.700, 0}, // T
-	{1.000, 0},
+// glECGWaveKnots is one beat: the P wave, the PR segment, Q, the R spike, S,
+// the J point and the ST segment, then the T wave. The first knot opens the
+// wave on the baseline and the last closes it there. The runs between knots
+// are straight, as a monitor draws them; the QRS is cut close enough that
+// its spike stays a spike.
+var glECGWaveKnots = [...]glECGKnot{
+	{0.000, 0},
+	{0.045, .07}, {0.090, .15}, {0.135, .19}, {0.180, .17}, {0.225, .07}, {0.270, 0}, // P
+	{0.385, 0},                                                                                     // the PR segment
+	{0.418, -.14},                                                                                  // Q
+	{0.450, 1},                                                                                     // R
+	{0.482, -.28},                                                                                  // S
+	{0.510, 0},                                                                                     // the J point
+	{0.605, 0},                                                                                     // the ST segment
+	{0.655, .09}, {0.715, .22}, {0.775, .30}, {0.825, .32}, {0.875, .24}, {0.935, .09}, {1.000, 0}, // T
+}
+
+// glECGWaveAt is the wave's height at u, its share of its own length.
+func glECGWaveAt(u float32) float32 {
+	if u <= 0 || u >= 1 {
+		return 0
+	}
+	for i := 0; i+1 < len(glECGWaveKnots); i++ {
+		a, b := glECGWaveKnots[i], glECGWaveKnots[i+1]
+		if u <= b.At {
+			return a.Amp + (b.Amp-a.Amp)*(u-a.At)/max(b.At-a.At, 1e-6)
+		}
+	}
+	return 0
 }
 
 // glEdgeWalk is a rounded rectangle's outline as a length to walk: the
@@ -135,19 +157,44 @@ func glArc(cx, cy, r float32, a float64) (x, y, nx, ny float32) {
 }
 
 // glECGBeat is how long a beat is along a walk of length l, and how many
-// the walk holds: the walk divided as evenly as the bounds allow, so the
-// beats tile it exactly and the wave wraps without a seam.
+// the walk holds: as many as a beat a second gives over the head's lap
+// (glComposerTurn), and fewer where the walk is too short to hold a wave in
+// each — so the beats tile the walk exactly and the wave wraps on itself
+// without a seam.
 func glECGBeat(l float32) (beat float32, n int) {
 	if l <= 0 {
 		return 0, 0
 	}
-	n = int(math.Round(float64(l) / float64(max(glECGBeatMin, min(glECGBeatMax, l/glECGBeats)))))
-	n = max(n, 2)
+	n = int(glComposerTurn / glECGPeriod)
+	for n > 1 && l/float32(n) < glECGWave/glECGWaveShare {
+		n--
+	}
 	return l / float32(n), n
 }
 
-// glECGHead is where the bright head stands at now, DIPs along a walk of
-// length l: a lap every glComposerTurn, as the arc went round before.
+// glECGWaveOf is how long the wave is in a beat of length beat, DIPs: the
+// wave itself, or as much of the beat as it may take.
+func glECGWaveOf(beat float32) float32 {
+	return min(glECGWave, beat*glECGWaveShare)
+}
+
+// glECGDeflect is the trace's height at d DIPs behind the head of a walk
+// whose beats are beat long: nothing along the flat run, and the wave over
+// the last waveLen of each beat, read from its end back to its start — the
+// head stands where the wave it has just written ends.
+func glECGDeflect(d, beat, waveLen float32) float32 {
+	if beat <= 0 || waveLen <= 0 {
+		return 0
+	}
+	f := float32(math.Mod(float64(d), float64(beat)))
+	if f >= waveLen {
+		return 0
+	}
+	return glECGWaveAt(1 - f/waveLen)
+}
+
+// glECGHead is where the head stands at now, DIPs along a walk of length l:
+// a lap every glComposerTurn, taken modulo it, so it wraps without a jump.
 func glECGHead(now time.Time, l float32) float32 {
 	t := now.UnixNano() % int64(glComposerTurn)
 	if t < 0 {
@@ -156,105 +203,89 @@ func glECGHead(now time.Time, l float32) float32 {
 	return float32(t) / float32(glComposerTurn) * l
 }
 
-// glECGTravel is how far the wave has moved at now, DIPs along the walk: a
-// beat a second, taken modulo one so the pattern, which repeats every
-// beat, wraps without a seam.
-func glECGTravel(now time.Time, beat float32) float32 {
-	t := now.UnixNano() % int64(time.Second)
-	if t < 0 {
-		t += int64(time.Second)
+// glECGDim is how strongly the trace shows away from the head, a faint line
+// on the border all the way round so the wave reads all the way round and
+// not as a lone spike in the dark. It stands nearer the ink in the light
+// look: a white card swallows a pale line, and the edge is the one place the
+// reply's coming is said.
+func glECGDim(dark bool) float32 {
+	if dark {
+		return .45
 	}
-	return float32(t) / float32(time.Second) * beat
+	return .62
 }
 
-// glECGAlpha is how strongly a piece of the trace whose peak deflection is
-// amp (a share of glECGAmpl, 0 to 1) shows when it stands s DIPs along the
-// walk of length l and the head is at head: the head's own beat at full
-// strength, a tail glECGTrail of the walk long fading behind it, and a
-// faint trace the rest of the way round.
-func glECGAlpha(s, head, l, amp float32) float32 {
-	if l <= 0 {
-		return 0
+// glECGAlpha is how strongly the trace shows behind the head, as a share of
+// its full strength: full at the head, falling glECGFade e-folds over the
+// beat behind it, and down to dim beyond.
+func glECGAlpha(beatsBehind, dim float32) float32 {
+	if beatsBehind < 0 {
+		beatsBehind = 0
 	}
-	behind := float32(math.Mod(float64(head-s), float64(l)))
-	if behind < 0 {
-		behind += l
-	}
-	glow := float32(math.Exp(-float64(behind) / float64(glECGTrail*l)))
-	peak := float32(math.Pow(float64(max(amp, 0)), 0.7))
-	return glECGDim + (1-glECGDim)*glow*(.5+.5*peak)
+	return dim + (1-dim)*float32(math.Exp(-float64(glECGFade)*float64(beatsBehind)))
 }
 
-// glECGShape is one beat of the trace drawn at start, DIPs along the walk:
-// its segments, as pairs of points in the box' space. The flat runs stand
-// on the field's own hairline border, which stays its baseline. A piece
-// that crosses a corner's turn is cut into chords short enough to draw the
-// turn itself, so the trace rounds the corner as the border does.
-func (k glEdgeWalk) shape(start, beat float32) []glECGSeg {
-	if k.l <= 0 || beat <= 0 {
+// glECGPoint is one point of the trace in the field's own space, and how
+// far it stands behind the head, as a share of the lap.
+type glECGPoint struct {
+	X, Y   float32
+	Behind float32
+}
+
+// ecgPath samples the trace round the walk, from the head one lap round the
+// edge the other way: a point at every knot of every beat's wave, at either
+// end of each flat run, and one every glECGCornerStep of every corner's
+// turn, so the trace is the wave it claims all the way round and rounds the
+// corners as the border does.
+func (k glEdgeWalk) ecgPath(head, beat, waveLen float32, n int) []glECGPoint {
+	if k.l <= 0 || beat <= 0 || n <= 0 {
 		return nil
 	}
-	out := make([]glECGSeg, 0, len(glECGKnots)+20)
-	for i := 0; i+1 < len(glECGKnots); i++ {
-		a, b := glECGKnots[i], glECGKnots[i+1]
-		s0, s1 := start+a.At*beat, start+b.At*beat
-		for s := s0; s < s1-1e-4; {
-			t := min(s1, s+k.turnStep(s))
-			if t <= s {
-				t = s1
-			}
-			f, g := (s-s0)/(s1-s0), (t-s0)/(s1-s0)
-			amp0, amp1 := a.Amp+(b.Amp-a.Amp)*f, a.Amp+(b.Amp-a.Amp)*g
-			x0, y0, nx0, ny0 := k.point(s)
-			x1, y1, nx1, ny1 := k.point(t)
-			out = append(out, glECGSeg{
-				A:   [2]float32{x0 + nx0*amp0*glECGAmpl, y0 + ny0*amp0*glECGAmpl},
-				B:   [2]float32{x1 + nx1*amp1*glECGAmpl, y1 + ny1*amp1*glECGAmpl},
-				At:  float32(math.Mod(float64(s+t)/2, float64(k.l))),
-				Amp: max(abs32f(amp0), abs32f(amp1)),
-			})
-			s = t
+	ds := make([]float32, 0, n*(len(glECGWaveKnots)+2)+4*(8+4))
+	for i := 0; i < n; i++ {
+		base := float32(i) * beat
+		ds = append(ds, base, base+beat) // either end of the flat run
+		for _, kn := range glECGWaveKnots {
+			ds = append(ds, base+(1-kn.At)*waveLen)
 		}
+	}
+	if q := float32(math.Pi) * k.r / 2; q > 0 {
+		for i := 1; i < 8; i += 2 {
+			for s := float32(0); s < q; s += glECGCornerStep {
+				ds = append(ds, k.behind(head, k.at[i]+s))
+			}
+			ds = append(ds, k.behind(head, k.at[i]+q))
+		}
+	}
+	ds = append(ds, k.l-.01) // close the lap on the head it opened at
+	sortFloats(ds)
+	out := make([]glECGPoint, 0, len(ds))
+	for _, d := range ds {
+		if len(out) > 0 && d-out[len(out)-1].Behind*k.l < .05 {
+			continue // the same place twice
+		}
+		x, y, nx, ny := k.point(head - d)
+		amp := glECGDeflect(d, beat, waveLen) * glECGAmpl
+		out = append(out, glECGPoint{X: x + nx*amp, Y: y + ny*amp, Behind: d / k.l})
 	}
 	return out
 }
 
-// glECGCornerStep is the longest chord a corner's turn is cut into, DIPs:
-// at 3 DIPs a radius of 18.875 sags 0.06 DIP between two of them.
-const glECGCornerStep = 3
-
-// turnStep is how far a piece of the trace may run from s: on the straight
-// runs as far as the piece goes, round a corner no farther than
-// glECGCornerStep, and never across a corner's edge — a piece that would
-// reach into a turn ends where the turn starts, so no chord cuts it.
-func (k glEdgeWalk) turnStep(s float32) float32 {
-	const far float32 = 1e6
-	if k.r <= 0 || k.l <= 0 {
-		return far
+// behind is how far s stands behind head along the walk, DIPs round from
+// none to the walk's own length.
+func (k glEdgeWalk) behind(head, s float32) float32 {
+	d := float32(math.Mod(float64(head-s), float64(k.l)))
+	if d < 0 {
+		d += k.l
 	}
-	s = float32(math.Mod(math.Mod(float64(s), float64(k.l))+float64(k.l), float64(k.l)))
-	q := float32(math.Pi) * k.r / 2
-	step := far
-	// A walk is made of eight parts, the turns being parts 1, 3, 5 and 7.
-	for i := 1; i < 8; i += 2 {
-		d := s - k.at[i]
-		if d < 0 {
-			d += k.l
-		}
-		switch {
-		case d < q: // on the turn: a chord glECGCornerStep long at most
-			step = min(step, max(min(glECGCornerStep, q-d), .01))
-		case k.l-d < glECGCornerStep: // just before it: stop at its start
-			step = min(step, k.l-d)
-		}
-	}
-	return step
+	return d
 }
 
-// glECGSeg is one piece of the trace: from A to B in the field's own
-// space, standing at At DIPs along the walk, its peak deflection Amp.
-type glECGSeg struct {
-	A, B [2]float32
-	At   float32
-	Amp  float32
+// sortFloats sorts a short list of DIPs, a sample's place along the walk.
+func sortFloats(v []float32) {
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && v[j] < v[j-1]; j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
+	}
 }
