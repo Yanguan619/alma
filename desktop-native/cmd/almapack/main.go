@@ -336,6 +336,42 @@ func (p *packer) exeIn(app string) string {
 	return filepath.Join(app, "alma")
 }
 
+// selfTestEnv is the environment the packaged app is self-tested in.
+//
+// The pack is usually started from inside a running Alma (the agent that runs
+// the script is its child), so the ambient environment still describes *that*
+// Alma: ALMA_VERSION would have the fresh Go server report the running app's
+// version as its own (health.version 0.4.3202, health.goVersion 0.4.3220,
+// "versionMismatch": true — a mismatch in the package's own report, not in the
+// package), and ALMA_RESOURCES_PATH / ALMA_WEB_DIR / MYGO_APP_DIR point at the
+// installed copy instead of the one just packed. The self-test has to test the
+// package, so those are cleared here, as is a port or data dir that would
+// attach it to a server that is already running.
+func selfTestEnv(sandbox string) []string {
+	clear := map[string]bool{
+		"ALMA_VERSION":        true,
+		"ALMA_RESOURCES_PATH": true,
+		"ALMA_WEB_DIR":        true,
+		"MYGO_APP_DIR":        true,
+	}
+	env := make([]string, 0, len(os.Environ())+6)
+	for _, kv := range os.Environ() {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		if clear[strings.ToUpper(name)] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"ALMA_SELFTEST_DATA_DIR="+sandbox,
+		"ALMA_SELFTEST_REPORT="+filepath.Join(sandbox, "report.json"),
+		"HOME="+filepath.Join(sandbox, "home"),
+		"ALMA_PORT=", "ALMA_SERVER_CMD=", "ALMA_DATA_DIR=")
+}
+
 func (p *packer) runSelfTest(app string) error {
 	if p.goos != runtime.GOOS || p.goarch != runtime.GOARCH {
 		logf("Skipping the self-test: %s/%s does not run here", p.goos, p.goarch)
@@ -349,8 +385,7 @@ func (p *packer) runSelfTest(app string) error {
 	exe := p.exeIn(app)
 	logf("%s --self-test (sandbox %s)", exe, sandbox)
 	cmd := exec.Command(exe, "--self-test")
-	cmd.Env = append(os.Environ(), "ALMA_SELFTEST_DATA_DIR="+sandbox, "ALMA_SELFTEST_REPORT="+filepath.Join(sandbox, "report.json"),
-		"HOME="+filepath.Join(sandbox, "home"), "ALMA_PORT=", "ALMA_SERVER_CMD=", "ALMA_DATA_DIR=")
+	cmd.Env = selfTestEnv(sandbox)
 	os.MkdirAll(filepath.Join(sandbox, "home"), 0o755)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	err = cmd.Run()
