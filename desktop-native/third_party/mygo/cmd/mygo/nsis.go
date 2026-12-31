@@ -222,7 +222,7 @@ func installerScript(c *Config, out, exe, files, icon, signing string) (string, 
 	extractFailed := nsisString(c.windowsName() + " could not update all files because one or more files are in use. Quit " + c.windowsName() + ", then try again.")
 	return `Unicode true
 ManifestDPIAware true
-SetCompressor /SOLID lzma
+SetCompressor ` + c.Windows.compressorArg() + `
 ` + nsisName(c.windowsName()) + `
 OutFile ` + nsisString(out) + `
 ` + signing + `InstallDir "$LOCALAPPDATA\Programs\` + nsisEscape(c.installDirName()) + `"

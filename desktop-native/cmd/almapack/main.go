@@ -145,20 +145,32 @@ func run() error {
 		return err
 	}
 
+	// Each phase is timed, so that a slow package says where the time went
+	// (ship-local.py prints these lines).
 	started := time.Now()
+	last := started
+	lap := func(phase string) {
+		now := time.Now()
+		logf("%s: %s", phase, now.Sub(last).Round(100*time.Millisecond))
+		last = now
+	}
 	if err := p.k2Prepare(); err != nil {
 		return err
 	}
+	lap("prepare")
 	if err := p.ensureServer(); err != nil {
 		return err
 	}
+	lap("server bundle")
 	if err := p.stage(); err != nil {
 		return err
 	}
+	lap("stage")
 	app, err := p.build()
 	if err != nil {
 		return err
 	}
+	lap("build")
 	if err := p.k2CheckArch(app); err != nil {
 		return err
 	}
@@ -177,11 +189,13 @@ func run() error {
 			return err
 		}
 	}
+	lap("release")
 	if p.selfTest {
 		if err := p.runSelfTest(app); err != nil {
 			return err
 		}
 	}
+	lap("self-test")
 	logf("Packaged Alma %s for %s/%s in %s: %s", p.version, p.goos, p.goarch, time.Since(started).Round(time.Second), app)
 	return nil
 }

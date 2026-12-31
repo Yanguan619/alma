@@ -31,8 +31,9 @@ Steps, in this order; the first one that fails stops the run:
               stops the run: the merge or rebase is aborted again (nothing is
               auto-resolved), the conflicted files are printed, and the tree is
               left clean for you to resolve by hand.
-  2. verify   in desktop-native: go build ./..., go vet on every package the
-              branch touched, then go test per package — for a package whose
+  2. verify   in desktop-native, side by side (go build warms the cache they
+              all read): go build ./..., go vet on every package the branch
+              touched, and go test per package — for a package whose
               *_test.go files are in the branch, the TestXxx functions from
               those files; otherwise the tests whose names match the changed
               file names; a small package with nothing narrower runs whole, and
@@ -49,10 +50,15 @@ Steps, in this order; the first one that fails stops the run:
   5. delete   git branch -d <branch> and git push origin --delete <branch>, and
               then check on the remote that the branch is really gone.
               --keep-branch skips the step; a delete that fails fails the run.
-  6. pack     pnpm build:server at the repo root, then
-              go run ./cmd/almapack -repo <repo> -vendor repo [-self-test], then
+  6. pack     pnpm build:server at the repo root (it runs during step 2: only
+              this step reads bin/server.mjs), then
+              go run ./cmd/almapack -repo <repo> -vendor repo
+              -win-compressor '/SOLID zlib' [-self-test], then
               copy the NSIS installer and latest.yml into dist/ — built on main,
               so the installer holds everything that has shipped.
+              /SOLID zlib packs the installer in seconds where mygo's default
+              /SOLID lzma takes minutes (the installer is ~80 MB bigger); set
+              ALMA_WIN_COMPRESSOR='/SOLID lzma' for the small one.
 
 Why -vendor repo instead of almapack's default -vendor fetch: fetch downloads
 bun, uv, rtk and lark-cli from GitHub release URLs, which this machine cannot
@@ -78,6 +84,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,6 +112,17 @@ VENDOR_TOOLS = {
 MAIN_BRANCH = "main"
 MAIN_BRANCHES = {MAIN_BRANCH, "master"}
 
+# The NSIS compressor of the installer (cmd/almapack -win-compressor, mygo
+# windows.compressor). mygo's default /SOLID lzma packs this app in 4m33s for
+# a 207 MB installer; /SOLID zlib packs it in 1m29s for 286 MB. A local build
+# wants the minutes back; set ALMA_WIN_COMPRESSOR=/SOLID/lzma for the small
+# installer instead.
+WIN_COMPRESSOR = "/SOLID zlib"
+
+
+def win_compressor() -> str:
+    return os.environ.get("ALMA_WIN_COMPRESSOR") or WIN_COMPRESSOR
+
 
 class Fail(Exception):
     """A step failed; the message is what the user needs to read."""
@@ -114,6 +132,7 @@ class Log:
     def __init__(self) -> None:
         self.path: Optional[Path] = None
         self.fh = None
+        self.lock = threading.Lock()
 
     def open(self, path: Path) -> None:
         self.path = path
@@ -121,10 +140,13 @@ class Log:
         self.fh = path.open("w", encoding="utf-8")
 
     def line(self, msg: str = "") -> None:
-        print(msg, flush=True)
-        if self.fh is not None:
-            self.fh.write(msg + "\n")
-            self.fh.flush()
+        # Commands run side by side (see run_group), so lines come from
+        # several threads; one line at a time keeps them apart.
+        with self.lock:
+            print(msg, flush=True)
+            if self.fh is not None:
+                self.fh.write(msg + "\n")
+                self.fh.flush()
 
     def close(self) -> None:
         if self.fh is not None:
@@ -218,6 +240,129 @@ def run(argv: Sequence[str], cwd: Path, log: Log, env: Optional[dict] = None) ->
     log.line(f"  ok, {time.time() - t0:.1f}s")
 
 
+def run_group(jobs: Sequence[Sequence], cwd: Path, log: Log) -> None:
+    """Run independent commands at once; the first that fails fails the step.
+
+    The verification commands (go build, go vet, the tests) do not depend on
+    each other, and one after the other they were minutes of wall time. Each
+    command's output is written to the log when it finishes, so the log reads
+    as if they had run one at a time. The first failure stops the others.
+    """
+    if not jobs:
+        return
+    state = {"first_fail": None}
+    pending = list(jobs)
+    started = time.time()
+    procs: list = []
+    lock = threading.Lock()
+
+    def launch(argv):
+        cmd = _resolve(argv)
+        kwargs = dict(cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      text=True, encoding="utf-8", errors="replace", bufsize=1)
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+        except OSError:
+            if not _is_batch(cmd[0]):
+                raise
+            proc = subprocess.Popen([os.environ.get("COMSPEC", "cmd.exe"), "/c", *cmd], **kwargs)
+        with lock:
+            procs.append(proc)
+        return proc
+
+    def finish(argv, proc, out, seconds):
+        with lock:
+            if state["first_fail"] is not None:
+                return
+            log.line(f"$ {_cmdline(argv)}")
+            for line in out:
+                log.line(line)
+            if proc.returncode != 0:
+                state["first_fail"] = (argv, proc.returncode, out[-8:])
+                log.line(f"  FAILED, {seconds:.1f}s")
+            else:
+                log.line(f"  ok, {seconds:.1f}s")
+
+    threads: list = []
+    for argv in pending:
+        t0 = time.time()
+        proc = launch(argv)
+        chunks: list = []
+
+        def pump(argv=argv, proc=proc, chunks=chunks, t0=t0):
+            try:
+                for line in proc.stdout:
+                    chunks.append(line.rstrip("\r\n"))
+                proc.wait()
+            finally:
+                finish(argv, proc, chunks, time.time() - t0)
+
+        t = threading.Thread(target=pump, daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+    if state["first_fail"] is not None:
+        argv, rc, tail = state["first_fail"]
+        hint = "\n".join("    " + l for l in tail)
+        raise Fail(f"{argv[0]} exited {rc} (run side by side: {len(jobs)} command(s), "
+                   f"{time.time() - started:.0f}s)\n{hint}")
+
+
+class Background:
+    """A command started now and waited for later.
+
+    `pnpm build:server` writes bin/server.mjs, which only the pack step reads,
+    so it runs while the tests do: 19 s of the run that used to be serial.
+    """
+
+    def __init__(self, argv: Sequence[str], cwd: Path, log: Log, env: Optional[dict] = None) -> None:
+        self.argv = list(argv)
+        self.cwd = cwd
+        self.log = log
+        self.lines: list = []
+        self.rc: Optional[int] = None
+        self.seconds = 0.0
+        self.t0 = time.time()
+        cmd = _resolve(self.argv)
+        kwargs = dict(cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      text=True, encoding="utf-8", errors="replace", bufsize=1)
+        if env:
+            full = os.environ.copy()
+            full.update(env)
+            kwargs["env"] = full
+        try:
+            self.proc = subprocess.Popen(cmd, **kwargs)
+        except OSError:
+            if not _is_batch(cmd[0]):
+                raise
+            self.proc = subprocess.Popen(
+                [os.environ.get("COMSPEC", "cmd.exe"), "/c", *cmd], **kwargs)
+        self.thread = threading.Thread(target=self._drain, daemon=True)
+        self.thread.start()
+
+    def _drain(self) -> None:
+        for line in self.proc.stdout:
+            self.lines.append(line.rstrip("\r\n"))
+        self.rc = self.proc.wait()
+        self.seconds = time.time() - self.t0
+
+    def wait(self) -> None:
+        """Join it, write what it printed, and fail the step if it failed."""
+        self.thread.join()
+        self.log.line(f"$ {_cmdline(self.argv)}")
+        for line in self.lines:
+            self.log.line(line)
+        if self.rc != 0:
+            hint = "\n".join("    " + l for l in self.lines[-8:])
+            raise Fail(f"{self.argv[0]} exited {self.rc}\n{hint}")
+        self.log.line(f"  ok, {self.seconds:.1f}s (ran while the tests did)")
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+
+
 def capture(argv: Sequence[str], cwd: Path) -> tuple:
     """Run a plumbing command and return (rc, combined output), not the log."""
     cmd = _resolve(argv)
@@ -268,6 +413,7 @@ class Ctx:
     on_main: bool = False
     verify_seconds: float = 0.0
     installer: Optional[Path] = None
+    server_build: Optional["Background"] = None  # pnpm build:server, while the tests run
     vendor_copies: list = field(default_factory=list)
     vet_pkgs: list = field(default_factory=list)
     test_plan: list = field(default_factory=list)
@@ -338,12 +484,34 @@ def _changed_paths(ctx: Ctx) -> list:
 
 
 def _changed_packages(ctx: Ctx) -> dict:
-    """desktop-native-relative package dir -> the .go file names changed there."""
+    """desktop-native-relative package dir -> the .go file names changed there.
+
+    Files of a module inside the tree (desktop-native/third_party/mygo has a
+    go.mod of its own) are left out: the outer module cannot build or test
+    them, `go vet ./third_party/mygo/...` fails with "main module does not
+    contain package". They are named in the notes instead, so the gap is
+    stated rather than broken.
+    """
+    root = ctx.repo / "desktop-native"
     by_pkg: dict = {}
     for path in _changed_paths(ctx):
         if not path.endswith(".go") or not path.startswith("desktop-native/"):
             continue
         rel = Path(path[len("desktop-native/"):])
+        nested = None
+        for parent in rel.parents:
+            if parent == Path("."):
+                break
+            if (root / parent / "go.mod").is_file():
+                nested = parent
+                break
+        if nested is not None:
+            note = (f"{nested} is a module of its own (it has its own go.mod), so it is not part of "
+                    f"this module's build+vet: test it there (cd desktop-native/{nested.as_posix()} "
+                    f"&& go test ./...)")
+            if note not in ctx.notes:
+                ctx.notes.append(note)
+            continue
         by_pkg.setdefault(rel.parent.as_posix(), []).append(rel.name)
     return by_pkg
 
@@ -521,12 +689,14 @@ def step_verify(ctx: Ctx) -> None:
     dn = ctx.repo / "desktop-native"
     log = ctx.log
     t0 = time.time()
-    run(["go", "build", "./..."], dn, log)
-    run(["go", "vet", *ctx.vet_pkgs], dn, log)
     for t in ctx.test_plan:
         log.line(f"  {t.pkg}: {t.describe()} ({t.why})")
-    for t in ctx.test_plan:
-        run(t.argv(), dn, log)
+    # go build warms the build cache the others read, but the three do not
+    # depend on each other, so they run side by side (run_group) and the step
+    # costs the slowest of them instead of their sum.
+    jobs = [["go", "build", "./..."], ["go", "vet", *ctx.vet_pkgs]]
+    jobs += [t.argv() for t in ctx.test_plan]
+    run_group(jobs, dn, log)
     ctx.verify_seconds = time.time() - t0
 
 
@@ -756,7 +926,11 @@ def step_pack(ctx: Ctx) -> None:
     log.line(f"  packing {here}")
     ensure_vendor(ctx)
 
-    run(["pnpm", "build:server"], ctx.repo, log)
+    if ctx.server_build is not None:
+        ctx.server_build.wait()
+        ctx.server_build = None
+    else:
+        run(["pnpm", "build:server"], ctx.repo, log)
 
     # mygo writes the NSIS installer into the app dir and the packer picks it
     # up with a glob that wants exactly one *-setup-*-amd64.exe; a leftover
@@ -768,7 +942,8 @@ def step_pack(ctx: Ctx) -> None:
             shutil.rmtree(p)
             log.line(f"  removed {p}")
 
-    args = ["go", "run", "./cmd/almapack", "-repo", str(ctx.repo), "-vendor", "repo"]
+    args = ["go", "run", "./cmd/almapack", "-repo", str(ctx.repo), "-vendor", "repo",
+            "-win-compressor", win_compressor()]
     if ctx.self_test:
         args.append("-self-test")
     run(args, ctx.repo / "desktop-native", log)
@@ -830,7 +1005,8 @@ def plan(ctx: Ctx, args: argparse.Namespace) -> list:
                 ("delete", repo, ["git", "push", "origin", "--delete", ctx.branch]),
             ]
     if not args.no_pack:
-        pack = ["go", "run", "./cmd/almapack", "-repo", str(repo), "-vendor", "repo"]
+        pack = ["go", "run", "./cmd/almapack", "-repo", str(repo), "-vendor", "repo",
+                "-win-compressor", win_compressor()]
         if ctx.self_test:
             pack.append("-self-test")
         out += [
@@ -1054,11 +1230,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ctx.log.line(f"[{i}/{len(steps)}] {name}")
         t0 = time.time()
         try:
+            # bin/server.mjs is read by the pack step only, so it is built
+            # while the tests run instead of before them.
+            if (name == "verify" and not args.no_pack and ctx.server_build is None
+                    and (ctx.repo / "scripts" / "build-server.ts").is_file()):
+                ctx.log.line("$ pnpm build:server (in the background, while the tests run)")
+                ctx.server_build = Background(["pnpm", "build:server"], ctx.repo, ctx.log)
             fn(ctx)
         except Fail as exc:
+            if ctx.server_build is not None:
+                ctx.server_build.kill()
             summary(ctx, done, failed=(i, name, str(exc)))
             return 1
         except KeyboardInterrupt:
+            if ctx.server_build is not None:
+                ctx.server_build.kill()
             summary(ctx, done, failed=(i, name, "interrupted"))
             return 130
         done.append((name, time.time() - t0))

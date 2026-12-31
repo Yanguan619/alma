@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // resourcesDir is the project directory whose contents ship with the app:
@@ -551,23 +554,132 @@ func reservedNames(c *Config, goos string) []string {
 func hiddenName(name string) bool { return strings.HasPrefix(name, ".") }
 
 // copyResources copies list into dir.
+//
+// alma patch: the files are copied by a pool of workers. A packaged app's
+// resources are hundreds of MB in tens of thousands of files, and one at a
+// time (as upstream does) that was 70 s of a build whose compression now
+// takes less. Directories are created by the jobs that need them, so the
+// order the walk found things in does not matter.
 func copyResources(list []resource, dir string) error {
+	var jobs []copyJob
 	for _, r := range list {
 		dst := filepath.Join(dir, filepath.FromSlash(r.name))
 		if r.src == "" {
-			if err := os.MkdirAll(dst, 0o755); err != nil {
-				return err
-			}
+			jobs = append(jobs, copyJob{dst: dst, mkdir: true})
 			continue
 		}
 		if within(dir, r.src) {
 			return fmt.Errorf("resource %s contains the directory it is copied to", r.src)
 		}
-		if err := r.copyTo(dst); err != nil {
+		if r.lipo != "" {
+			// The halves of a universal binary are combined, not copied.
+			if err := r.copyTo(dst); err != nil {
+				return err
+			}
+			continue
+		}
+		err := r.walk(func(path string, info fs.FileInfo) error {
+			rel, err := filepath.Rel(r.src, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dst, rel)
+			switch mode := info.Mode(); {
+			case mode&fs.ModeSymlink != 0:
+				link, err := os.Readlink(path)
+				if err != nil {
+					return err
+				}
+				jobs = append(jobs, copyJob{dst: target, link: link})
+			case mode.IsDir():
+				jobs = append(jobs, copyJob{dst: target, mkdir: true})
+			case mode.IsRegular():
+				jobs = append(jobs, copyJob{src: path, dst: target, mode: mode.Perm()})
+			default:
+				return fmt.Errorf("resource %s is not a regular file", path)
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return runCopyJobs(jobs)
+}
+
+// copyJob is one thing copyResources does: make a directory, copy a file, or
+// make a symbolic link.
+type copyJob struct {
+	src, dst string
+	mode     fs.FileMode
+	link     string // the target, when this job makes a symbolic link
+	mkdir    bool
+}
+
+func (j copyJob) run() error {
+	switch {
+	case j.link != "":
+		return os.Symlink(j.link, j.dst)
+	case j.mkdir:
+		return os.MkdirAll(j.dst, 0o755)
+	default:
+		if err := os.MkdirAll(filepath.Dir(j.dst), 0o755); err != nil {
+			return err
+		}
+		return copyFile(j.src, j.dst, j.mode)
+	}
+}
+
+// copyWorkers is how many copies run at once: enough to keep a disk busy
+// without a thousand handles open.
+func copyWorkers() int {
+	n := runtime.NumCPU()
+	if n > 16 {
+		n = 16
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// runCopyJobs runs jobs on copyWorkers() goroutines: the first error stops
+// the rest.
+func runCopyJobs(jobs []copyJob) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	failed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr != nil
+	}
+	wg.Add(copyWorkers())
+	for range copyWorkers() {
+		go func() {
+			defer wg.Done()
+			for !failed() {
+				i := int(next.Add(1)) - 1
+				if i >= len(jobs) {
+					return
+				}
+				if err := jobs[i].run(); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 // copyResource copies a file or directory to dst like `cp -RH`: src itself

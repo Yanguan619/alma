@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -55,6 +56,37 @@ type Windows struct {
 	// not the identifier, e.g. the GUID of the electron-builder installer
 	// the app replaces, so that it takes over that entry and its folder.
 	UninstallKey string `json:"uninstallKey"`
+	// Compressor is what SetCompressor takes in the installer script:
+	// "/SOLID lzma" (default; the smallest installer, and the slowest to
+	// build: lzma packs some 1 MB/s), "/SOLID zlib" or "zlib" (packs tens
+	// of MB/s, the installer a few dozen MB bigger) or "bzip2", "ppmd".
+	// alma patch: a local build does not wait five minutes for lzma.
+	Compressor string `json:"compressor"`
+}
+
+// compressorDefault is the NSIS compressor of an installer that names none.
+const compressorDefault = "/SOLID lzma"
+
+// compressorArg is the SetCompressor argument of w: its compressor, or the
+// default one.
+func (w *Windows) compressorArg() string {
+	if v := strings.TrimSpace(w.Compressor); v != "" {
+		return v
+	}
+	return compressorDefault
+}
+
+// compressorRe matches what SetCompressor takes: a method, optionally after
+// /SOLID or /FINAL. The value ends up in the script, so nothing else may.
+var compressorRe = regexp.MustCompile(`^(?:/(?:SOLID|FINAL)\s+)?(?:zlib|bzip2|lzma|ppmd)$`)
+
+// checkCompressor rejects a compressor that is not a SetCompressor argument.
+func checkCompressor(v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" || compressorRe.MatchString(v) {
+		return nil
+	}
+	return fmt.Errorf("windows.compressor %q is not an NSIS SetCompressor argument, such as %q, %q or %q", v, "/SOLID lzma", "/SOLID zlib", "zlib")
 }
 
 func (w *Windows) signs() bool { return w.Certificate != "" || w.SignCommand != "" }

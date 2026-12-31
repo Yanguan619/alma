@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/yetone/alma/desktop-native/internal/nupdate"
 )
@@ -443,6 +444,7 @@ func (p *packer) stage() error {
 		}
 	}
 	npmBin, npmArgs := npm[0], append(npm[1:len(npm):len(npm)], installArgs...)
+	installing := time.Now()
 	logf("npm install %s", strings.Join(sortedPairs(deps), " "))
 	if err := command(lib, env, npmBin, npmArgs...); err != nil {
 		return err
@@ -501,6 +503,7 @@ func (p *packer) stage() error {
 			return fmt.Errorf("@huggingface/transformers does not load under the bundled Node: %w", err)
 		}
 	}
+	logf("server runtime packages in %s", time.Since(installing).Round(100*time.Millisecond))
 
 	// Resources the server reads, laid out like Electron's Resources dir
 	// (ALMA_RESOURCES_PATH points here).
@@ -607,6 +610,7 @@ func (p *packer) stage() error {
 		cfg["windows"] = map[string]any{"signCommand": sc}
 	}
 	p.k2Config(cfg)
+	p.k2CompressorConfig(cfg)
 	if err := p.x4Config(cfg); err != nil {
 		return err
 	}
