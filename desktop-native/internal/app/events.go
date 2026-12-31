@@ -154,6 +154,7 @@ func (a *App) handleEvent(ev api.Event) {
 				delete(a.generating, d.ThreadID)
 				delete(ux50Since, d.ThreadID)
 				a.sb.gtdRev++
+				a.tbMarksChanged() // the board reads generating (tb_columns.go)
 			}
 		} else if d.ThreadID != "" && a.generating[d.ThreadID] {
 			// Early WS error before generation started (no active accumulators):
@@ -162,6 +163,7 @@ func (a *App) handleEvent(ev api.Event) {
 				delete(a.generating, d.ThreadID)
 				delete(ux50Since, d.ThreadID)
 				a.sb.gtdRev++
+				a.tbMarksChanged() // the board reads generating (tb_columns.go)
 			}
 		}
 		if ts := a.states[d.ThreadID]; ts != nil {

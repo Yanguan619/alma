@@ -1019,6 +1019,7 @@ func (a *App) applySnapshot(ts *threadState, snap *api.ThreadWithMessages, reque
 				delete(a.generating, ts.id)
 				delete(ux50Since, ts.id)
 				a.sb.gtdRev++
+				a.tbMarksChanged() // the board reads generating (tb_columns.go)
 				a.finalizeThreadAccs(ts, false)
 			}
 		}
