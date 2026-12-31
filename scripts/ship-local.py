@@ -568,7 +568,21 @@ def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _console_safe() -> None:
+    """Keep a child's output from killing the run on a console that cannot
+    encode it: Windows python often gets cp936 or cp1252, and the tools this
+    script runs print emoji and box drawing (pnpm does). The log file is UTF-8
+    whatever the console is, so only the terminal loses the characters it has
+    no glyph for."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:  # noqa: BLE001 — an old stdin-out has no reconfigure
+            pass
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _console_safe()
     args = parse_args(argv)
     try:
         repo = repo_root(args.repo)
