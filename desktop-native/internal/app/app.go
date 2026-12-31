@@ -285,6 +285,8 @@ type App struct {
 	msgPend          *msgPendState
 	copiedAt         map[string]time.Time
 
+	tb tbState // the session board's own state (tb_page.go)
+
 	toolModel              string
 	toolModelKnown         bool
 	toolModelDismissed     bool
@@ -575,6 +577,7 @@ func (a *App) fetchThreads() {
 				for _, t := range ts {
 					if t.IsGenerating {
 						a.generating[t.ID] = true
+						a.tbMarksChanged()
 					}
 				}
 			}
@@ -1016,6 +1019,7 @@ func (a *App) applySnapshot(ts *threadState, snap *api.ThreadWithMessages, reque
 				delete(a.generating, ts.id)
 				delete(ux50Since, ts.id)
 				a.sb.gtdRev++
+				a.tbMarksChanged() // the board reads generating (tb_columns.go)
 				a.finalizeThreadAccs(ts, false)
 			}
 		}
@@ -1248,6 +1252,7 @@ func (a *App) removeThread(id string) {
 	delete(a.states, id)
 	a.pruneThreadCaches(id, ts)
 	delete(a.generating, id)
+	a.tbMarksChanged()
 	a.ux34OnRemoveThread(id)
 	if a.current == id {
 		a.current = ""

@@ -91,6 +91,7 @@ func (a *App) msgPending() *msgPendState {
 		ctx, cancel := context.WithCancel(a.ctx)
 		s.client, s.cancel = cl, cancel
 		s.approvals, s.questions = nil, nil
+		a.tbMarksChanged() // the board reads what waits on the person
 		go cl.WatchHandoff(ctx, api.HandoffApprovalsWS, func() {
 			a.cgLoad(cl, "") // chat_grants.go
 			list, err := cl.HandoffApprovals(ctx)
@@ -98,6 +99,7 @@ func (a *App) msgPending() *msgPendState {
 				a.update(func() {
 					if s.client == cl {
 						s.approvals = list
+						a.tbMarksChanged()
 						s.forgetStale()
 						a.ux31Settle(s)
 					}
@@ -119,6 +121,7 @@ func (a *App) msgPending() *msgPendState {
 						}
 					}
 					s.approvals = msgHandoffApply(s.approvals, f, func(r api.ApprovalRequest) string { return r.RequestID })
+					a.tbMarksChanged()
 					s.forgetStale()
 					a.ux31Settle(s)
 				}
@@ -130,6 +133,7 @@ func (a *App) msgPending() *msgPendState {
 				a.update(func() {
 					if s.client == cl {
 						s.questions = list
+						a.tbMarksChanged()
 						s.forgetStale()
 						a.msgQReturnDrafts(s) // ux_qreturn.go
 						a.ux31Settle(s)
@@ -146,6 +150,7 @@ func (a *App) msgPending() *msgPendState {
 						}
 					}
 					s.questions = msgHandoffApply(s.questions, f, func(r api.QuestionRequest) string { return r.RequestID })
+					a.tbMarksChanged()
 					s.forgetStale()
 					a.msgQReturnDrafts(s) // ux_qreturn.go
 					a.ux31Settle(s)
@@ -355,6 +360,7 @@ func (a *App) msgRespondApproval(r *api.ApprovalRequest, resp api.ApprovalRespon
 		delete(s.reason, rid)
 		delete(s.firstSeen, rid)
 		s.approvals = msgDropReq(s.approvals, rid, func(r api.ApprovalRequest) string { return r.RequestID })
+		a.tbMarksChanged()
 		a.ux31Settle(s)
 	}
 
@@ -398,6 +404,7 @@ func (a *App) msgRespondApproval(r *api.ApprovalRequest, resp api.ApprovalRespon
 				}
 				if !found {
 					s.approvals = append(s.approvals, reqCopy)
+					a.tbMarksChanged()
 				}
 				a.ux31Settle(s)
 				a.pushToast(toastError, i18n.T("chat.toolPermission.respondFailed", "Couldn't send your decision"), err.Error())
@@ -414,6 +421,7 @@ func (a *App) msgRespondApproval(r *api.ApprovalRequest, resp api.ApprovalRespon
 				}
 			}
 			s.approvals = msgDropReq(s.approvals, rid, func(r api.ApprovalRequest) string { return r.RequestID })
+			a.tbMarksChanged()
 			a.ux31Settle(s)
 		})
 	}()
@@ -950,6 +958,7 @@ func (a *App) msgRespondQuestion(q *api.QuestionRequest, action string, d *msgQD
 		}
 		delete(s.drafts, rid)
 		s.questions = msgDropReq(s.questions, rid, func(r api.QuestionRequest) string { return r.RequestID })
+		a.tbMarksChanged()
 		a.ux31Settle(s)
 	}
 	if a.win != nil {
@@ -988,6 +997,7 @@ func (a *App) msgRespondQuestion(q *api.QuestionRequest, action string, d *msgQD
 				}
 				if !found {
 					s.questions = append(s.questions, qCopy)
+					a.tbMarksChanged()
 				}
 				s.qErr[rid] = i18n.T("askUserQuestion.responseFailed", "Could not submit your answer. Please reconnect and try again.")
 				a.ux31Settle(s)
@@ -998,6 +1008,7 @@ func (a *App) msgRespondQuestion(q *api.QuestionRequest, action string, d *msgQD
 			}
 			delete(s.drafts, rid)
 			s.questions = msgDropReq(s.questions, rid, func(r api.QuestionRequest) string { return r.RequestID })
+			a.tbMarksChanged()
 			a.ux31Settle(s)
 		})
 	}()

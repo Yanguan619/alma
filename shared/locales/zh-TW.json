@@ -7324,6 +7324,58 @@
         "unreachNote": "現在讀不到這個檔案，下面是這個聊天裡寫的內容。",
         "allChanges": "顯示全部 {{count}} 處改動"
     },
+    "threads": {
+        "board": {
+            "title": "工作階段看板",
+            "open": "開啟工作階段看板",
+            "back": "返回工作階段列表",
+            "search": "搜尋工作階段",
+            "more": "還有 {{count}} 個 · 開啟列表",
+            "archived": "已封存 {{count}}",
+            "archivedTip": "已封存的工作階段在側邊欄的「已封存」裡",
+            "fold": {
+                "expand": "展開「{{title}}」",
+                "stripTip": "「{{title}}」· {{count}} — 點擊展開",
+                "stripTipNoRoom": "「{{title}}」· {{count}} — 點擊展開（會關閉聊天面板）"
+            },
+            "colTip": {
+                "todo": "把工作階段拖到這裡做計畫；正在跑的會留在進行中",
+                "progress": "正在執行的工作階段會自動收進來；你也可以拖來放",
+                "needs": "要你處理的工作階段會自動收進來；在板內回覆或核准後它就離開",
+                "done": "做完的工作階段拖到這裡"
+            },
+            "empty": {
+                "title": "還沒有工作階段",
+                "todo": "沒有待辦的工作階段",
+                "progress": "沒有在跑的工作階段",
+                "needs": "沒有等你處理的",
+                "done": "還沒有已完成的"
+            },
+            "chip": {
+                "mine": "{{status}} · 你放的",
+                "before": "{{status}} · 你之前放的",
+                "undo": "復原"
+            },
+            "pinned": "已讀，仍在等你處理 · 關掉面板後移出",
+            "wait": {
+                "approvals": "等待核准 · {{count}}",
+                "questions": "等你回答 · {{count}}"
+            },
+            "toast": {
+                "needs": "這欄會自動收進要你處理的工作階段——在板內回覆或核准後它就離開"
+            },
+            "act": {
+                "stop": "停止",
+                "done": "完成"
+            },
+            "pane": {
+                "openFull": "開啟完整對話",
+                "close": "關閉",
+                "running": "正在執行",
+                "failed": "回覆失敗"
+            }
+        }
+    },
     "board": {
         "title": "看板",
         "new": "新增看板",

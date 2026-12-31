@@ -493,6 +493,7 @@ func (a *App) sbSmartCard(c *ui.Context, p *theme.Palette, op float32) {
 		a.qq2006ProfileCard(c, p)
 		if !collapsed {
 			a.hdsToggle(c, p, 0)
+			a.tbSwitchRow(c, p) // the session board's switch (tb_page.go)
 		}
 		if collapsed {
 			ui.Box(c).Grow(1)

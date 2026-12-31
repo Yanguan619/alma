@@ -1068,6 +1068,16 @@ func (a *App) updRestoreAlma(snap *updRestoreSnapshot) {
 		})
 		a.updRestoreFinish("date")
 		return
+
+	case route == tbRoute: // the session board (tb_page.go)
+		a.updRestoreWithApply(func() {
+			if target != a {
+				target.sidebarShown = a.sidebarShown
+			}
+			target.cvEnter(route)
+		})
+		a.updRestoreFinish("board")
+		return
 	}
 
 	threadID := snap.ThreadID

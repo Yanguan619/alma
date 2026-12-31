@@ -17,7 +17,10 @@ type sbNarrowState struct {
 
 // sbCramped is whether, with the sidebar shown, the chat column between it
 // and the window's edge, or the open dock at its minimum width, would be
-// narrower than artMinChatColumn.
+// narrower than artMinChatColumn — or, on the session board with a chat
+// open in its panel, narrower than the board keeps for its columns
+// (tbBoardMinW): the board folds its columns to rails rather than give one
+// up, and a rail is still a column to click.
 func (a *App) sbCramped(winW float32) bool {
 	if winW <= 0 || a.bpFocusActive() {
 		return false
@@ -28,7 +31,11 @@ func (a *App) sbCramped(winW float32) bool {
 	if s := a.artS(); s.open && a.artOwner() != "" {
 		room -= artMinWidth
 	}
-	return room < artMinChatColumn
+	floor := float32(artMinChatColumn)
+	if a.cvRoute() == tbRoute && a.tb.sel != "" {
+		floor = tbBoardMinW
+	}
+	return room < floor
 }
 
 // sbNarrowCollapse hides the sidebar when the window becomes cramped (the

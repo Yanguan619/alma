@@ -22,6 +22,7 @@ func (a *App) rsRead(id string) {
 	}
 	delete(a.unread, id)
 	delete(a.w8().manualUnread, id)
+	a.tbMarksChanged()
 	if cl := a.client; cl != nil {
 		go func() { _ = cl.MarkThreadRead(context.WithoutCancel(a.ctx), id) }()
 	}
@@ -34,6 +35,7 @@ func (a *App) rsOnRead(id string) {
 	}
 	delete(a.unread, id)
 	delete(a.w8().manualUnread, id)
+	a.tbMarksChanged()
 }
 
 // rsReadAt is metadata.readAt (epoch ms), zero when unset.
@@ -64,6 +66,7 @@ func (a *App) rsApplyReadAt(ts []api.Thread) {
 		up, err := time.Parse(time.RFC3339Nano, t.UpdatedAt)
 		if err != nil || !read.Before(up) {
 			delete(a.unread, t.ID)
+			a.tbMarksChanged()
 		}
 	}
 	a.pruneLeadChildUnread()

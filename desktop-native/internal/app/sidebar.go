@@ -61,6 +61,7 @@ func (a *App) sbSimpleCard(c *ui.Context, p *theme.Palette, op float32) {
 		a.qq2006ProfileCard(c, p)
 		if !collapsed {
 			a.hdsToggle(c, p, 0) // Alma/Herdr (hds_toggle.go)
+			a.tbSwitchRow(c, p)  // the session board's switch (tb_page.go)
 		}
 		a.threadListView(c, p, collapsed)
 		if !collapsed {

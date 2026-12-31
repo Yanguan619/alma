@@ -239,6 +239,7 @@ func (a *App) cvSetCompacting(id string, on bool) {
 	} else {
 		delete(a.cv.compactingIDs, id)
 	}
+	a.tbMarksChanged() // a compaction is a chat at work, as sbBusy reads it
 }
 
 // sbBusy is what puts the spinner on a sidebar row: a running turn, an active
@@ -308,12 +309,14 @@ func (a *App) cvCompactNow() {
 		a.cmp.compacting = map[string]bool{}
 	}
 	a.cmp.compacting[id] = true
+	a.tbMarksChanged()
 	a.cv.gaugeBusy, a.cv.gaugeErr = true, ""
 	here := a.cvHere()
 	go func() {
 		res, err := cl.CVCompact(a.ctx, id, model)
 		a.update(func() {
 			delete(a.cmp.compacting, id)
+			a.tbMarksChanged()
 			here(func() {
 				a.cv.gaugeBusy = false
 				switch {

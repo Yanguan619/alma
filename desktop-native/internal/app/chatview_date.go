@@ -211,6 +211,9 @@ func (a *App) cvPage(c *ui.Context, p *theme.Palette) bool {
 	case a.cvRoute() == lgRoute: // legion (lg_page.go)
 		a.lgPage(c, p)
 		return true
+	case a.cvRoute() == tbRoute: // the session board (tb_page.go), beside the herdr sidebar
+		a.tbPage(c, p)
+		return true
 	case a.hdsOn(): // herdr: AgentsPage (hds_page.go)
 		a.hdsPage(c, p)
 		return true
