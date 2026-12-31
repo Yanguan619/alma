@@ -970,12 +970,26 @@ def step_pack(ctx: Ctx) -> None:
     dist = ctx.repo / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     dst = dist / exe.name
-    shutil.copy2(exe, dst)
+    ctx.installer = dst
+    try:
+        shutil.copy2(exe, dst)
+    except OSError as e:
+        # The last installer of this version is held open by something
+        # (Explorer's preview, a virus scanner, the app's own updater):
+        # the new one is whole where almapack wrote it, and that is the
+        # file to ship.
+        ctx.installer = exe
+        ctx.notes.append(
+            f"could not replace {dst} ({e.__class__.__name__}: {e.strerror or e}): "
+            f"the installer is at {exe}"
+        )
     yml = rel / "latest.yml"
     if yml.is_file():
-        shutil.copy2(yml, dist / "latest.yml")
-    ctx.installer = dst
-    log.line(f"  {dst} ({dst.stat().st_size / 1e6:.1f} MB)")
+        try:
+            shutil.copy2(yml, dist / "latest.yml")
+        except OSError as e:
+            ctx.notes.append(f"could not replace {dist / 'latest.yml'} ({e.__class__.__name__})")
+    log.line(f"  {ctx.installer} ({ctx.installer.stat().st_size / 1e6:.1f} MB)")
 
 
 # --------------------------------------------------------------------------- #
