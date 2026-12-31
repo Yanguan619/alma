@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ship-local.py — the local finish line for this fork: sync, verify, push, package.
+"""ship-local.py — the local finish line for this fork: sync, verify, push, merge, pack.
 
 Run it from anywhere (Git Bash, cmd, PowerShell); it works on Windows, macOS and
 Linux and only needs python 3, git, go, pnpm and node (pnpm/node only for the
@@ -8,23 +8,29 @@ pack step):
     python scripts/ship-local.py                    # everything, on the current branch
     python scripts/ship-local.py --skip-tests       # skip build/vet/test
     python scripts/ship-local.py --no-pack          # don't build the installer
-    python scripts/ship-local.py --no-push          # touch no remote
+    python scripts/ship-local.py --no-push          # touch no remote: no push, no merge, no delete
+    python scripts/ship-local.py --keep-branch      # merge into main but keep the branch
     python scripts/ship-local.py --branch feat/x    # work on another branch
-    python scripts/ship-local.py --skip-sync        # don't fetch/rebase
+    python scripts/ship-local.py --skip-sync        # don't fetch/merge/rebase
     python scripts/ship-local.py --no-self-test     # almapack without -self-test
     python scripts/ship-local.py --tests 'TestTb'   # run this pattern instead of the derived set
     python scripts/ship-local.py --dry-run          # print the plan, run nothing
 
 It works on any feature branch of the fork, not just the board one: the tests it
 runs are derived from what the branch itself changed (see step 2). It refuses to
-run on main/master — switch to a feature branch or pass --branch <name>.
+run on main/master — main is where the run ends, so it is never the branch being
+shipped: check out a feature branch or pass --branch <name>.
 
 Steps, in this order; the first one that fails stops the run:
 
-  1. sync     git fetch upstream; fast-forward main to upstream/main; rebase the
-              branch onto upstream/main. A conflict stops here: the rebase is
-              aborted again (nothing is auto-resolved), the conflicted files are
-              printed, and the tree is left clean for you to resolve by hand.
+  1. sync     git fetch upstream; on main, git merge upstream/main; then rebase
+              the feature branch onto main. main is the fork's integration
+              branch — upstream is merged into it, not mirrored over it — so a
+              plain `git pull` on main keeps working (the script also clears a
+              pull.ff=only left over from when main was a mirror). A conflict
+              stops the run: the merge or rebase is aborted again (nothing is
+              auto-resolved), the conflicted files are printed, and the tree is
+              left clean for you to resolve by hand.
   2. verify   in desktop-native: go build ./..., go vet on every package the
               branch touched, then go test per package — for a package whose
               *_test.go files are in the branch, the TestXxx functions from
@@ -33,11 +39,17 @@ Steps, in this order; the first one that fails stops the run:
               a big one (internal/app, ~3400 tests, a quarter of an hour) is
               reported instead of being run blind. ./internal/i18n/ always runs.
               --tests '<regex>' overrides the derivation.
-  3. push     git push --force-with-lease origin <branch>, then git push origin
-              main (the fork's mirror of upstream/main)
-  4. pack     pnpm build:server at the repo root, then
+  3. push     git push --force-with-lease origin <branch>
+  4. merge    git checkout main; git merge --no-ff <branch>; git push origin
+              main. --no-ff keeps a merge commit so the branch's history stays
+              readable in main. The run stays on main from here on.
+  5. delete   git branch -d <branch> and git push origin --delete <branch>, and
+              then check on the remote that the branch is really gone.
+              --keep-branch skips the step; a delete that fails fails the run.
+  6. pack     pnpm build:server at the repo root, then
               go run ./cmd/almapack -repo <repo> -vendor repo [-self-test], then
-              copy the NSIS installer and latest.yml into dist/
+              copy the NSIS installer and latest.yml into dist/ — built on main,
+              so the installer holds everything that has shipped.
 
 Why -vendor repo instead of almapack's default -vendor fetch: fetch downloads
 bun, uv, rtk and lark-cli from GitHub release URLs, which this machine cannot
@@ -83,10 +95,12 @@ VENDOR_TOOLS = {
     "lark-cli": ["lark-cli.exe"],
 }
 
-# The branches this script must never ship from: main is the fork's mirror of
-# upstream/main, and `git push origin main` mirrors it — pushing the feature
-# branch from a checkout that is itself on main is always a mistake.
-MAIN_BRANCHES = {"main", "master"}
+# The fork's integration branch: upstream/main is merged into it, the feature
+# branch is rebased onto it, and every shipped feature lands in it as a merge
+# commit (see step 4). It is therefore the base the branch's own changes are
+# measured against, and the branch this script must never ship *from*.
+MAIN_BRANCH = "main"
+MAIN_BRANCHES = {MAIN_BRANCH, "master"}
 
 
 class Fail(Exception):
@@ -244,6 +258,11 @@ class Ctx:
     self_test: bool = True
     head: str = ""
     pushed: str = ""
+    main_sha: str = ""
+    main_pushed: str = ""
+    merged: str = ""
+    branch_state: str = "untouched"
+    on_main: bool = False
     verify_seconds: float = 0.0
     installer: Optional[Path] = None
     vendor_copies: list = field(default_factory=list)
@@ -253,7 +272,7 @@ class Ctx:
 
 
 # --------------------------------------------------------------------------- #
-# what to verify: derived from the branch's own diff against upstream/main
+# what to verify: derived from the branch's own diff against main
 
 # A test function is `func TestXxx(t *testing.T)`; requiring the testing
 # parameter keeps helpers (and TestMain) out of the -run pattern.
@@ -298,13 +317,19 @@ class PkgTests:
 
 
 def _changed_paths(ctx: Ctx) -> list:
-    """Repo-relative paths the branch changed since it left upstream/main."""
-    rc, out = capture(["git", "diff", "--name-only", "-z", "upstream/main...HEAD"], ctx.repo)
+    """Repo-relative paths the branch changed since it left main.
+
+    Measured against main (the integration branch the branch is rebased onto),
+    not against upstream/main: once a feature has been merged, its files are in
+    main, so an upstream/main-based diff would keep reporting every earlier
+    feature's tests as this branch's.
+    """
+    rc, out = capture(["git", "diff", "--name-only", "-z", f"{MAIN_BRANCH}...HEAD"], ctx.repo)
     if rc != 0:
         raise Fail(
-            "cannot list the branch's changes against upstream/main: "
+            f"cannot list the branch's changes against {MAIN_BRANCH}: "
             f"{out.strip() or 'git diff failed'}\n"
-            "  (does the remote 'upstream' exist? without it, pass --tests '<regex>')"
+            f"  (is there a local {MAIN_BRANCH}? without it, pass --tests '<regex>')"
         )
     return [p for p in out.split("\0") if p]
 
@@ -416,36 +441,73 @@ def vet_packages(ctx: Ctx) -> list:
 # step 1: sync upstream
 
 
+def clear_pull_ff_only(ctx: Ctx) -> None:
+    """Drop a `pull.ff = only` left over from when main mirrored upstream/main.
+
+    A plain `git pull` on main now has to merge (main carries merge commits of
+    what has shipped, so it is never a fast-forward of upstream/main any more);
+    with only, git would refuse with "diverged" and the failure would look like
+    a broken repo.
+    """
+    for scope in (["--global"], []):
+        rc, out = capture(["git", "config", *scope, "--get", "pull.ff"], ctx.repo)
+        if rc == 0 and out.strip().lower() == "only":
+            rc2, out2 = capture(["git", "config", *scope, "--unset", "pull.ff"], ctx.repo)
+            where = "the global" if scope else "this repo's"
+            if rc2 == 0:
+                ctx.log.line(f"  cleared pull.ff=only in {where} config (main takes merges now)")
+                ctx.notes.append(f"cleared pull.ff=only in {where} config")
+            else:
+                ctx.notes.append(
+                    f"pull.ff=only is still in {where} config ({out2.strip()}); "
+                    f"a plain `git pull` on main will refuse to merge"
+                )
+
+
 def step_sync(ctx: Ctx) -> None:
     log = ctx.log
     git(ctx, "fetch", "upstream")
+    clear_pull_ff_only(ctx)
 
-    # Fast-forward main without checking it out: `git pull --ff-only` would have
-    # to switch branches, and main may be checked out elsewhere.
-    left, right = git_out(ctx, "rev-list", "--left-right", "--count", "main...upstream/main").split()
-    if left != "0":
+    # main is the fork's integration branch: upstream/main is merged into it,
+    # not copied over it, so the merges of what has already shipped survive.
+    git(ctx, "checkout", MAIN_BRANCH)
+    before = git_out(ctx, "rev-parse", "--short=9", MAIN_BRANCH)
+    rc, tail = _spawn(_resolve(["git", "merge", "--no-edit", "upstream/main"]), ctx.repo, log)
+    if rc != 0:
+        conflicts = capture(["git", "diff", "--name-only", "--diff-filter=U"], ctx.repo)[1].split()
+        capture(["git", "merge", "--abort"], ctx.repo)
+        capture(["git", "checkout", ctx.branch], ctx.repo)
+        listed = "\n".join("    " + f for f in conflicts) or "    (no unmerged paths reported)"
         raise Fail(
-            f"local main has {left} commit(s) that upstream/main does not; "
-            f"refusing to move it (only a fast-forward is allowed)"
+            "merging upstream/main into main conflicted; aborted the merge, the tree is clean "
+            "again and you are back on the branch.\n"
+            f"  conflicted files:\n{listed}\n"
+            f"  resolve them by hand (git checkout {MAIN_BRANCH} && git merge upstream/main), "
+            f"then re-run with --skip-sync"
         )
-    if right == "0":
-        log.line("  main is already upstream/main")
+    after = git_out(ctx, "rev-parse", "--short=9", MAIN_BRANCH)
+    if after == before:
+        log.line(f"  {MAIN_BRANCH} is up to date with upstream/main ({before})")
     else:
-        git(ctx, "branch", "-f", "main", "upstream/main")
-        log.line(f"  main fast-forwarded to upstream/main ({right} new commit(s))")
+        log.line(f"  {MAIN_BRANCH} {before}..{after}: merged upstream/main")
 
-    rc, out = capture(["git", "rebase", "upstream/main"], ctx.repo)
+    # the branch rides on top of main, so it merges into it without a conflict
+    git(ctx, "checkout", ctx.branch)
+    rc, out = capture(["git", "rebase", MAIN_BRANCH], ctx.repo)
     if rc != 0:
         conflicts = capture(["git", "diff", "--name-only", "--diff-filter=U"], ctx.repo)[1].split()
         capture(["git", "rebase", "--abort"], ctx.repo)
         listed = "\n".join("    " + f for f in conflicts) or "    (no unmerged paths reported)"
         raise Fail(
-            "rebase onto upstream/main conflicted; aborted it, the tree is clean again.\n"
+            f"rebasing {ctx.branch} onto {MAIN_BRANCH} conflicted; aborted it, the tree is clean "
+            "again.\n"
             f"  conflicted files:\n{listed}\n"
-            "  resolve them by hand (git rebase upstream/main), then re-run with --skip-sync"
+            f"  resolve them by hand (git rebase {MAIN_BRANCH}), then re-run with --skip-sync"
         )
     last = out.strip().splitlines()[-1] if out.strip() else "rebased"
     log.line(f"  {last}")
+    ctx.head = git_out(ctx, "rev-parse", "--short=9", "HEAD")
 
 
 # --------------------------------------------------------------------------- #
@@ -466,16 +528,89 @@ def step_verify(ctx: Ctx) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# step 3: push
+# step 3: push the branch, step 4: merge it into main, step 5: delete it
 
 
 def step_push(ctx: Ctx) -> None:
     git(ctx, "push", "--force-with-lease", "origin", ctx.branch)
-    git(ctx, "push", "origin", "main")
     rc, out = capture(["git", "ls-remote", "origin", f"refs/heads/{ctx.branch}"], ctx.repo)
     if rc == 0 and out.strip():
         ctx.pushed = out.split()[0][:9]
     ctx.log.line(f"  origin/{ctx.branch} is at {ctx.pushed or '?'}")
+
+
+def step_merge(ctx: Ctx) -> None:
+    """Merge the branch into main with a merge commit, then push main."""
+    log = ctx.log
+    if ctx.branch in MAIN_BRANCHES:
+        raise Fail(f"cannot merge {MAIN_BRANCH} into itself")
+    git(ctx, "checkout", MAIN_BRANCH)
+    ctx.on_main = True
+    before = git_out(ctx, "rev-parse", "--short=9", MAIN_BRANCH)
+    # --no-ff keeps the merge commit, so the branch stays a readable unit in
+    # main even when main could have fast-forwarded to it.
+    rc, tail = _spawn(
+        _resolve(["git", "merge", "--no-ff", "--no-edit", ctx.branch]), ctx.repo, log)
+    if rc != 0:
+        conflicts = capture(["git", "diff", "--name-only", "--diff-filter=U"], ctx.repo)[1].split()
+        capture(["git", "merge", "--abort"], ctx.repo)
+        capture(["git", "checkout", ctx.branch], ctx.repo)
+        ctx.on_main = False
+        listed = "\n".join("    " + f for f in conflicts) or "    (no unmerged paths reported)"
+        raise Fail(
+            f"merging {ctx.branch} into {MAIN_BRANCH} conflicted; aborted the merge, the tree is "
+            "clean again and you are back on the branch. Nothing was pushed.\n"
+            f"  conflicted files:\n{listed}\n"
+            f"  resolve them by hand (git checkout {MAIN_BRANCH} && git merge --no-ff {ctx.branch}), "
+            "then re-run with --skip-sync"
+        )
+    after = git_out(ctx, "rev-parse", "--short=9", MAIN_BRANCH)
+    if after == before:
+        log.line(f"  {MAIN_BRANCH} already had {ctx.branch} merged ({before})")
+    else:
+        log.line(f"  {MAIN_BRANCH} {before}..{after}: merged {ctx.branch}")
+    ctx.merged = after
+
+    git(ctx, "push", "origin", MAIN_BRANCH)
+    rc, out = capture(["git", "ls-remote", "origin", f"refs/heads/{MAIN_BRANCH}"], ctx.repo)
+    if rc == 0 and out.strip():
+        ctx.main_pushed = out.split()[0][:9]
+    if ctx.main_pushed and ctx.main_pushed != after:
+        raise Fail(
+            f"origin/{MAIN_BRANCH} is at {ctx.main_pushed} but local {MAIN_BRANCH} is {after}; "
+            f"the push did not land"
+        )
+    log.line(f"  origin/{MAIN_BRANCH} is at {ctx.main_pushed or '?'}")
+
+
+def step_cleanup(ctx: Ctx) -> None:
+    """Delete the shipped branch, locally and on origin, and prove it is gone."""
+    log = ctx.log
+    if not ctx.on_main:
+        git(ctx, "checkout", MAIN_BRANCH)
+        ctx.on_main = True
+    # -d (not -D): it refuses to drop a branch whose commits are not in main,
+    # which is exactly the check that says the merge really happened.
+    git(ctx, "branch", "-d", ctx.branch)
+    log.line(f"  deleted the local branch {ctx.branch}")
+
+    rc, out = capture(["git", "ls-remote", "origin", f"refs/heads/{ctx.branch}"], ctx.repo)
+    if rc != 0:
+        ctx.branch_state = "deleted locally, origin unknown"
+        raise Fail(f"cannot read origin for {ctx.branch}: {out.strip()}")
+    if not out.strip():
+        log.line(f"  origin/{ctx.branch} is already gone")
+    else:
+        git(ctx, "push", "origin", "--delete", ctx.branch)
+        rc, out = capture(["git", "ls-remote", "origin", f"refs/heads/{ctx.branch}"], ctx.repo)
+        if rc != 0 or out.strip():
+            ctx.branch_state = "deleted locally, origin delete failed"
+            raise Fail(
+                f"origin/{ctx.branch} is still there after `git push origin --delete {ctx.branch}`"
+                + (f": {out.strip()}" if out.strip() else "")
+            )
+        log.line(f"  deleted origin/{ctx.branch}")
+    ctx.branch_state = "deleted (local + origin)"
 
 
 # --------------------------------------------------------------------------- #
@@ -575,6 +710,13 @@ def ensure_vendor(ctx: Ctx) -> None:
 
 def step_pack(ctx: Ctx) -> None:
     log = ctx.log
+    here = git_out(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+    if here != MAIN_BRANCH:
+        ctx.notes.append(
+            f"packed from {here!r}, not {MAIN_BRANCH}: the installer holds this branch only "
+            f"(no merge into {MAIN_BRANCH} happened)"
+        )
+    log.line(f"  packing {here}")
     ensure_vendor(ctx)
 
     run(["pnpm", "build:server"], ctx.repo, log)
@@ -626,9 +768,10 @@ def plan(ctx: Ctx, args: argparse.Namespace) -> list:
     if not args.skip_sync:
         out += [
             ("sync", repo, ["git", "fetch", "upstream"]),
-            ("sync", repo, ["git", "rev-list", "--left-right", "--count", "main...upstream/main"]),
-            ("sync", repo, ["git", "branch", "-f", "main", "upstream/main"]),
-            ("sync", repo, ["git", "rebase", "upstream/main"]),
+            ("sync", repo, ["git", "checkout", MAIN_BRANCH]),
+            ("sync", repo, ["git", "merge", "--no-edit", "upstream/main"]),
+            ("sync", repo, ["git", "checkout", ctx.branch]),
+            ("sync", repo, ["git", "rebase", MAIN_BRANCH]),
         ]
     if not args.skip_tests:
         out += [
@@ -639,8 +782,15 @@ def plan(ctx: Ctx, args: argparse.Namespace) -> list:
     if not args.no_push:
         out += [
             ("push", repo, ["git", "push", "--force-with-lease", "origin", ctx.branch]),
-            ("push", repo, ["git", "push", "origin", "main"]),
+            ("merge", repo, ["git", "checkout", MAIN_BRANCH]),
+            ("merge", repo, ["git", "merge", "--no-ff", "--no-edit", ctx.branch]),
+            ("merge", repo, ["git", "push", "origin", MAIN_BRANCH]),
         ]
+        if not args.keep_branch:
+            out += [
+                ("delete", repo, ["git", "branch", "-d", ctx.branch]),
+                ("delete", repo, ["git", "push", "origin", "--delete", ctx.branch]),
+            ]
     if not args.no_pack:
         pack = ["go", "run", "./cmd/almapack", "-repo", str(repo), "-vendor", "repo"]
         if ctx.self_test:
@@ -694,8 +844,8 @@ def preflight(args: argparse.Namespace, repo: Path) -> Ctx:
     branch = args.branch or current
     if branch in MAIN_BRANCHES:
         raise Fail(
-            f"refusing to ship from {branch!r}: main mirrors upstream/main, so it is never "
-            f"what this script pushes as a feature branch.\n"
+            f"refusing to ship from {branch!r}: {MAIN_BRANCH} is the fork's integration branch — "
+            f"this script merges the feature branch into it and finishes on it.\n"
             f"  check out a feature branch (git checkout feat/x) or pass --branch <name>"
         )
     if branch != current:
@@ -705,6 +855,10 @@ def preflight(args: argparse.Namespace, repo: Path) -> Ctx:
         rc, out = capture(["git", "checkout", branch], repo)
         if rc != 0:
             raise Fail(f"git checkout {branch} failed: {out.strip()}")
+
+    rc, out = capture(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{MAIN_BRANCH}"], repo)
+    if rc != 0:
+        raise Fail(f"there is no local {MAIN_BRANCH} branch to merge into")
 
     needed = [("git", True), ("go", not args.skip_tests or not args.no_pack)]
     if not args.no_pack:
@@ -720,10 +874,10 @@ def preflight(args: argparse.Namespace, repo: Path) -> Ctx:
     if not args.skip_tests:
         ctx.vet_pkgs = vet_packages(ctx)
         ctx.test_plan = derive_tests(ctx, args.tests)
-        ahead = int(capture(["git", "rev-list", "--count", "upstream/main..HEAD"], repo)[1].strip() or 0)
+        ahead = int(capture(["git", "rev-list", "--count", f"{MAIN_BRANCH}..HEAD"], repo)[1].strip() or 0)
         if ahead == 0:
             ctx.notes.append(
-                f"{branch} has no commits of its own against upstream/main — "
+                f"{branch} has no commits of its own against {MAIN_BRANCH} — "
                 f"is it the branch you meant to ship?"
             )
     return ctx
@@ -740,7 +894,11 @@ def summary(ctx: Ctx, done: list, failed: Optional[tuple] = None) -> None:
     log.line("")
     log.line("─" * 60)
     log.line(f"branch     {ctx.branch} @ {ctx.head}"
-             + (f" (origin: {ctx.pushed})" if ctx.pushed else ""))
+             + (f" · origin: {ctx.pushed}" if ctx.pushed else "")
+             + f" · {ctx.branch_state}")
+    log.line(f"main       {ctx.main_sha}"
+             + (f" · merged {ctx.branch}" if ctx.merged else "")
+             + (f" · origin: {ctx.main_pushed}" if ctx.main_pushed else ""))
     if done:
         log.line("steps      " + " · ".join(f"{name} {secs:.0f}s" for name, secs in done))
     if ctx.verify_seconds:
@@ -764,16 +922,21 @@ def summary(ctx: Ctx, done: list, failed: Optional[tuple] = None) -> None:
 def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="ship-local.py",
-        description="sync the branch with upstream, verify it, push it to the fork, pack the Windows installer",
+        description="sync the branch with upstream, verify it, push it to the fork, "
+                    "merge it into main, delete the branch and pack the Windows installer",
         epilog="This script is for the fork (origin: Yanguan619/alma); it never pushes to yetone/alma.",
     )
     p.add_argument("--branch", help="branch to ship (default: the current one; checked out if needed)")
     p.add_argument("--repo", help="the Alma checkout (default: this script's repo)")
-    p.add_argument("--skip-sync", action="store_true", help="do not fetch upstream, move main or rebase")
+    p.add_argument("--skip-sync", action="store_true",
+                   help="do not fetch upstream, merge it into main or rebase the branch")
     p.add_argument("--skip-tests", action="store_true", help="skip go build/vet/test")
     p.add_argument("--tests", metavar="REGEX",
                    help="run this -run pattern in the changed packages instead of the derived set")
-    p.add_argument("--no-push", action="store_true", help="do not push to origin")
+    p.add_argument("--no-push", action="store_true",
+                   help="touch no remote: no push, no merge into main, no branch delete")
+    p.add_argument("--keep-branch", action="store_true",
+                   help="merge into main but keep the branch, locally and on origin")
     p.add_argument("--no-pack", action="store_true", help="do not build the installer")
     p.add_argument("--no-self-test", action="store_true", help="pack without almapack's -self-test")
     p.add_argument("--dry-run", action="store_true", help="print the plan and exit")
@@ -808,7 +971,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for step, cwd, cmd in plan(ctx, args):
             print(f"  [{step}] {_short_cmdline(cmd)}   ({cwd})")
         if ctx.test_plan:
-            print("\n  tests derived from the branch's diff against upstream/main:")
+            print(f"\n  tests derived from the branch's diff against {MAIN_BRANCH}:")
             for t in ctx.test_plan:
                 print(f"    {t.pkg:<20} {t.describe():<22} {t.why}")
         for note in ctx.notes:
@@ -816,6 +979,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.no_pack:
             print(f"  [pack] copy dist/alma-{ctx.version}-win-x64.exe + latest.yml from "
                   f"desktop-native/build/package/release")
+        if args.no_push:
+            print(f"\n  --no-push: no push, no merge into {MAIN_BRANCH}, no branch delete")
+        else:
+            print(f"\n  the run ends on {MAIN_BRANCH}"
+                  + ("" if args.keep_branch else f" with {ctx.branch} deleted locally and on origin"))
         return 0
 
     ctx.log.open(repo / "dist" / f"ship-local-{time.strftime('%Y%m%d-%H%M%S')}.log")
@@ -828,7 +996,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.skip_tests:
         steps.append(("verify", step_verify))
     if not args.no_push:
-        steps.append(("push", step_push))
+        steps.append(("push branch", step_push))
+        steps.append(("merge into main", step_merge))
+        if args.keep_branch:
+            ctx.branch_state = "kept (--keep-branch)"
+        else:
+            steps.append(("delete branch", step_cleanup))
+    else:
+        ctx.branch_state = "kept (--no-push)"
     if not args.no_pack:
         steps.append(("pack", step_pack))
 
@@ -847,8 +1022,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         done.append((name, time.time() - t0))
         ctx.log.line("")
 
-    # the sha the summary prints is the one the run ended on
-    ctx.head = capture(["git", "rev-parse", "--short=9", "HEAD"], repo)[1].strip() or ctx.head
+    # the shas the summary prints are the ones the run ended on
+    if ctx.branch_state.startswith("untouched") or ctx.branch_state.startswith("kept"):
+        rc, out = capture(["git", "rev-parse", "--short=9", f"refs/heads/{ctx.branch}"], repo)
+        if rc == 0 and out.strip():
+            ctx.head = out.strip()
+    rc, out = capture(["git", "rev-parse", "--short=9", MAIN_BRANCH], repo)
+    if rc == 0 and out.strip():
+        ctx.main_sha = out.strip()
     summary(ctx, done)
     return 0
 
