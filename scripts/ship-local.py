@@ -56,9 +56,19 @@ Steps, in this order; the first one that fails stops the run:
               -win-compressor '/SOLID zlib' [-self-test], then
               copy the NSIS installer and latest.yml into dist/ — built on main,
               so the installer holds everything that has shipped.
-              /SOLID zlib packs the installer in seconds where mygo's default
-              /SOLID lzma takes minutes (the installer is ~80 MB bigger); set
-              ALMA_WIN_COMPRESSOR='/SOLID lzma' for the small one.
+              /SOLID zlib is worth the size: mygo's default /SOLID lzma spends
+              4m33s compressing the 200 MB of app (installer 207 MB) and /SOLID
+              zlib spends 1m29s on the same (installer 286 MB); the whole
+              almapack run goes from 7m42s to 4m16s. Set
+              ALMA_WIN_COMPRESSOR='/SOLID lzma' for the small installer.
+
+Measured on this fork (Windows, 0.4.3220), where the minutes went: NSIS
+compression 1m29s, the rest of mygo's build ~1m30s (go build 6s, copying the
+resources ~10s — it runs on 16 workers now, it was a 70s serial loop — and the
+release zip+feeds ~40s), stage ~1m (npm install of the server's runtime deps,
+the wasm web UI, and the vendor copies). Nothing there is parallel with
+anything else inside almapack except the resource copies; the win over the run
+before it came from zlib (3m04s) and from copying the resources in parallel.
 
 Why -vendor repo instead of almapack's default -vendor fetch: fetch downloads
 bun, uv, rtk and lark-cli from GitHub release URLs, which this machine cannot
